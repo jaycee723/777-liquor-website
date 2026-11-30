@@ -647,20 +647,32 @@ export async function syncAndPushWorkspaceToGitHub(
       ? path.join(cloneDir, 'apps', 'inventory')
       : cloneDir;
 
+    const prevPkgJson = fs.existsSync(path.join(targetDir, 'package.json'))
+      ? fs.readFileSync(path.join(targetDir, 'package.json'), 'utf8')
+      : '';
+
     syncWorkspaceDirectory(cwd, targetDir);
 
-    // Keep package-lock.json strictly in sync with package.json so GitHub Actions `npm ci` never fails
+    const nextPkgJson = fs.existsSync(path.join(targetDir, 'package.json'))
+      ? fs.readFileSync(path.join(targetDir, 'package.json'), 'utf8')
+      : '';
+
+    // Regenerate a clean package-lock.json whenever package.json changed so GitHub Actions `npm ci` passes cleanly
+    const lockPath = path.join(targetDir, 'package-lock.json');
     if (
-      fs.existsSync(path.join(targetDir, 'package-lock.json')) &&
-      !fs.existsSync(path.join(cwd, 'package-lock.json'))
+      !fs.existsSync(path.join(cwd, 'package-lock.json')) &&
+      (prevPkgJson !== nextPkgJson || !fs.existsSync(lockPath))
     ) {
+      if (fs.existsSync(lockPath)) {
+        fs.rmSync(lockPath, { force: true });
+      }
       await execFileAsync(
         'npm',
         ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'],
         {
           cwd: targetDir,
-          timeout: 90_000,
-          maxBuffer: 4 * 1024 * 1024,
+          timeout: 120_000,
+          maxBuffer: 8 * 1024 * 1024,
         }
       );
     }
