@@ -46,7 +46,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'analytics', label: 'Analytics', group: 'Insights & Distribution', icon: BarChart3 },
   { id: 'suggestions', label: 'Suggestions', group: 'Insights & Distribution', icon: Lightbulb },
   { id: 'exports', label: 'Exports & Push', group: 'Insights & Distribution', icon: Download },
-  { id: 'labels', label: 'Label Studio', group: 'Insights & Distribution', phaseNote: 'P5', icon: Printer },
+  { id: 'labels', label: 'Label Studio', group: 'Insights & Distribution', icon: Printer },
   { id: 'settings', label: 'Settings', group: 'System', icon: Settings },
 ];
 

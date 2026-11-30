@@ -7,17 +7,36 @@
  */
 
 import {
+  aggregateCloverOrdersToSales,
   buildCloverItemUpdatePayload,
+  CloverApiError,
+  collectPaginatedCloverItems,
   convertCloverTaxRateToPercent,
+  executeCloverFetchWithRetry,
   isValidCloverItemId,
-  mapCloverItemToCanonical,
   maskMerchantId,
   resolveSafeCloverBaseUrl,
   validateCloverV3ResourcePath,
   type CloverRawItem,
+  type CloverRawOrder,
 } from '../server/cloverService.ts';
-import type { CanonicalItem, SalesImportRow } from '../src/types/inventory.ts';
-import { normalizeItemName } from '../src/utils/inventoryRules.ts';
+import {
+  getEnrichmentConnectorsStatus,
+  parseEnrichRequestBody,
+  runOnlineEnrichment,
+  toProxiedImageUrl,
+  verifyExternalImageUrl,
+} from '../server/enrichmentService.ts';
+import {
+  assertSafePublicUrl,
+  parseAndValidateExternalUrl,
+} from '../server/security.ts';
+import type {
+  CanonicalItem,
+  EnrichContractUpdate,
+  EnrichLookupType,
+  EnrichResponse,
+} from '../src/types/inventory.ts';
 
 interface StaticAssetFetcher {
   fetch(request: Request): Promise<Response>;
@@ -51,6 +70,21 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function resolveWorkerCloverStatus(err: unknown): number {
+  if (err instanceof CloverApiError) {
+    if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 429) {
+      return err.status;
+    }
+    return 502;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  return msg.includes('not configured') ? 400 : 502;
+}
+
+function edgeSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function getWorkerCloverConfig(env: WorkerEnv) {
   const merchantId = (env.CLOVER_MERCHANT_ID ?? '').trim();
   const token = (env.CLOVER_API_TOKEN ?? '').trim();
@@ -76,35 +110,18 @@ async function cloverEdgeFetch<T>(
 ): Promise<T> {
   const cfg = getWorkerCloverConfig(env);
   if (!cfg.status.configured) {
-    throw new Error(
-      'Clover REST API is not configured on Cloudflare Workers. Add CLOVER_MERCHANT_ID and CLOVER_API_TOKEN via `wrangler secret put`.'
+    throw new CloverApiError(
+      'Clover REST API is not configured on Cloudflare Workers. Add CLOVER_MERCHANT_ID and CLOVER_API_TOKEN via `wrangler secret put`.',
+      400
     );
   }
 
-  const normalized = resourcePath.startsWith('/') ? resourcePath : `/${resourcePath}`;
+  const normalized =
+    resourcePath.startsWith('/') || resourcePath.startsWith('?')
+      ? resourcePath
+      : `/${resourcePath}`;
   const url = `${cfg.baseUrl}/v3/merchants/${encodeURIComponent(cfg.merchantId)}${normalized}`;
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.token}`,
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  });
-
-  if (!res.ok) {
-    let detail = `Clover API responded with status ${res.status}`;
-    try {
-      const errBody = (await res.json()) as { message?: string };
-      if (errBody?.message) detail = errBody.message;
-    } catch {
-      // Keep HTTP fallback
-    }
-    throw new Error(detail);
-  }
-
-  return (await res.json()) as T;
+  return executeCloverFetchWithRetry<T>(url, cfg.token, init);
 }
 
 async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
@@ -113,15 +130,148 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
   const cfg = getWorkerCloverConfig(env);
 
   if (path === '/api/health' && method === 'GET') {
+    const enrichStatus = getEnrichmentConnectorsStatus(env.GEMINI_API_KEY);
     return json({
       ok: true,
       service: '777-inventory',
-      version: '0.4.0',
+      version: '0.5.0',
       host: env.INVENTORY_ORIGIN ?? 'https://inventory.777liquor.com',
       mainSite: env.SITE_ORIGIN ?? 'https://777liquor.com',
+      onlineEnrichmentReady: enrichStatus.onlineEnrichmentReady,
+      googleSearchEnabled: enrichStatus.googleSearchEnabled,
       cloverConfigured: cfg.status.configured,
-      geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: enrichStatus.googleSearchEnabled,
     });
+  }
+
+  // Live Enrichment & Google Search Connector Endpoints
+  if (path === '/api/enrich/status' && method === 'GET') {
+    return json(getEnrichmentConnectorsStatus(env.GEMINI_API_KEY));
+  }
+
+  const enrichRouteTasks: Record<string, EnrichLookupType[]> = {
+    '/api/enrich/upc': ['upc_lookup'],
+    '/api/enrich/media': ['logo', 'image'],
+    '/api/enrich/vendor-price': ['vendor_cost'],
+    '/api/enrich/gemini-context': ['gemini_context'],
+    '/api/enrich/run-all': ['upc_lookup', 'logo', 'image', 'vendor_cost', 'gemini_context'],
+    '/api/enrich': ['upc_lookup', 'logo', 'image', 'vendor_cost', 'gemini_context'],
+  };
+
+  if (method === 'POST' && Object.prototype.hasOwnProperty.call(enrichRouteTasks, path)) {
+    const body = await request.json().catch(() => null);
+    const parsed = parseEnrichRequestBody(body, enrichRouteTasks[path], env.GEMINI_API_KEY);
+    if (!parsed.ok) {
+      return json({ error: 'invalid_request', message: parsed.message }, 400);
+    }
+    try {
+      const result: EnrichResponse = await runOnlineEnrichment(parsed.data);
+      const updates: EnrichContractUpdate[] = result.proposals.map((p) => ({
+        item_id: result.clover_id,
+        field: p.field,
+        old: p.currentValue,
+        new: p.proposedValue,
+        source: p.source,
+        sourceUrl: p.sourceUrl,
+        confidence: p.confidence,
+        note: p.note,
+      }));
+      return json({ ...result, updates });
+    } catch (err) {
+      return json(
+        {
+          error: 'enrichment_upstream_failed',
+          message: err instanceof Error ? err.message : 'Online enrichment lookup failed.',
+        },
+        502
+      );
+    }
+  }
+
+  if (path === '/api/enrich/verify-url' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { url?: unknown };
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const check = parseAndValidateExternalUrl(rawUrl);
+    if (!check.ok) {
+      return json({ error: 'invalid_url', message: check.reason }, 400);
+    }
+    const verified = await verifyExternalImageUrl(check.url.toString());
+    if (!verified) {
+      return json(
+        {
+          error: 'not_an_image',
+          message: 'That URL did not return a valid public PNG, JPEG, or WebP image.',
+        },
+        422
+      );
+    }
+    return json({ ok: true, originalUrl: verified, proxiedUrl: toProxiedImageUrl(verified) });
+  }
+
+  if (path === '/api/enrich/image-proxy' && method === 'GET') {
+    const rawUrl = url.searchParams.get('url') || '';
+    if (!rawUrl) {
+      return json({ error: 'missing_url', message: 'Image url query parameter is required.' }, 400);
+    }
+    let safeUrl: URL;
+    try {
+      safeUrl = await assertSafePublicUrl(rawUrl);
+    } catch (err) {
+      return json(
+        {
+          error: 'invalid_url',
+          message: err instanceof Error ? err.message : 'External URL was rejected.',
+        },
+        400
+      );
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const upstream = await fetch(safeUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+          'User-Agent': '777LiquorInventoryApp/1.0 (https://inventory.777liquor.com)',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      if (!upstream.ok) {
+        return json({ error: 'image_fetch_failed', message: 'Upstream image could not be fetched.' }, 502);
+      }
+      const finalUrlCheck = parseAndValidateExternalUrl(upstream.url || safeUrl.toString());
+      if (!finalUrlCheck.ok) {
+        return json({ error: 'unsafe_redirect', message: 'Redirected image URL was rejected.' }, 400);
+      }
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
+        return json({ error: 'unsupported_media_type', message: 'Only raster image assets are supported.' }, 415);
+      }
+      const MAX_BYTES = 5 * 1024 * 1024;
+      const contentLength = Number(upstream.headers.get('content-length') || '0');
+      if (contentLength > MAX_BYTES) {
+        return json({ error: 'image_too_large', message: 'Image exceeds 5 MB limit.' }, 413);
+      }
+      const bytes = await upstream.arrayBuffer();
+      if (bytes.byteLength > MAX_BYTES) {
+        return json({ error: 'image_too_large', message: 'Image exceeds 5 MB limit.' }, 413);
+      }
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType.split(';')[0],
+          'Cache-Control': 'public, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'",
+        },
+      });
+    } catch {
+      return json({ error: 'image_proxy_timeout', message: 'Unable to load remote image.' }, 502);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   if (path === '/api/clover/status' && method === 'GET') {
@@ -140,7 +290,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       return json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Clover v3 GET failed.';
-      return json({ error: 'clover_v3_get_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_v3_get_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 
@@ -158,13 +308,13 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       return json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Clover v3 POST failed.';
-      return json({ error: 'clover_v3_post_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_v3_post_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 
   if (path === '/api/clover/merchant-overview' && method === 'GET') {
     try {
-      const [merchantRes, categoriesRes, taxRatesRes, tagsRes, ordersProbe] = await Promise.allSettled([
+      const [merchantRes, categoriesRes, taxRatesRes] = await Promise.allSettled([
         cloverEdgeFetch<{
           name?: string;
           address?: { address1?: string; city?: string; state?: string; zip?: string };
@@ -177,6 +327,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
         cloverEdgeFetch<{
           elements?: Array<{ id: string; name?: string; rate?: number; isDefault?: boolean }>;
         }>(env, '/tax_rates?limit=50'),
+      ]);
+
+      await edgeSleep(120);
+
+      const [tagsRes, ordersProbe] = await Promise.allSettled([
         cloverEdgeFetch<{ elements?: Array<{ id: string; name?: string }> }>(env, '/tags?limit=100'),
         cloverEdgeFetch<{ elements?: unknown[] }>(env, '/orders?limit=1'),
       ]);
@@ -226,7 +381,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch Clover merchant settings.';
-      return json({ error: 'clover_overview_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_overview_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 
@@ -243,25 +398,18 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       return json({ id: created.id, name: created.name || name, sortOrder: created.sortOrder }, 201);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to create Clover category.';
-      return json({ error: 'clover_category_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_category_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 
   if (path === '/api/clover/sync-inventory' && method === 'POST') {
     try {
-      const allRaw: CloverRawItem[] = [];
-      for (let page = 0; page < 20; page += 1) {
-        const res = await cloverEdgeFetch<{ elements?: CloverRawItem[] }>(
+      const items = await collectPaginatedCloverItems((limit, offset) =>
+        cloverEdgeFetch<{ elements?: CloverRawItem[] }>(
           env,
-          `/items?expand=categories,itemStock&limit=100&offset=${page * 100}`
-        );
-        const batch = Array.isArray(res.elements) ? res.elements : [];
-        for (const raw of batch) {
-          if (!raw.deleted) allRaw.push(raw);
-        }
-        if (batch.length < 100) break;
-      }
-      const items = allRaw.map(mapCloverItemToCanonical);
+          `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
+        )
+      );
       return json({
         items,
         needsNameFixCount: items.filter((i) => i.name !== i.normalized_name).length,
@@ -270,7 +418,40 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to pull Clover inventory.';
-      return json({ error: 'clover_sync_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_sync_failed', message: msg }, resolveWorkerCloverStatus(err));
+    }
+  }
+
+  if (path === '/api/clover/create-item' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { item?: CanonicalItem };
+    if (!body.item || typeof body.item !== 'object') {
+      return json({ error: 'invalid_request', message: 'Item payload is required.' }, 400);
+    }
+    const payload = buildCloverItemUpdatePayload(body.item);
+    try {
+      const created = await cloverEdgeFetch<{ id: string; name?: string }>(env, '/items', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (created.id && Number.isFinite(body.item.quantity) && body.item.quantity >= 0) {
+        await edgeSleep(120);
+        await cloverEdgeFetch(env, `/item_stocks/${encodeURIComponent(created.id)}`, {
+          method: 'POST',
+          body: JSON.stringify({ quantity: Math.round(body.item.quantity) }),
+        }).catch(() => {});
+      }
+      return json(
+        {
+          clover_id: created.id,
+          normalized_name: created.name || payload.name,
+          ok: true,
+          created: true,
+        },
+        201
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to create Clover item.';
+      return json({ error: 'clover_create_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 
@@ -289,7 +470,10 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
     let updatedCount = 0;
     let failedCount = 0;
 
-    for (const item of items) {
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
+      if (idx > 0) await edgeSleep(150);
+
       const id = (item.clover_id || '').trim();
       const isDraft = id.startsWith('DRAFT-') || id.startsWith('IMP-') || id.startsWith('CLV-');
       const payload = buildCloverItemUpdatePayload(item);
@@ -300,6 +484,13 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
             method: 'POST',
             body: JSON.stringify(payload),
           });
+          if (created.id && Number.isFinite(item.quantity) && item.quantity >= 0) {
+            await edgeSleep(120);
+            await cloverEdgeFetch(env, `/item_stocks/${encodeURIComponent(created.id)}`, {
+              method: 'POST',
+              body: JSON.stringify({ quantity: Math.round(item.quantity) }),
+            }).catch(() => {});
+          }
           updatedCount += 1;
           results.push({ clover_id: created.id, normalized_name: payload.name, ok: true, created: true });
           continue;
@@ -314,6 +505,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
           body: JSON.stringify(payload),
         });
         if (body.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
+          await edgeSleep(120);
           await cloverEdgeFetch(env, `/item_stocks/${encodeURIComponent(id)}`, {
             method: 'POST',
             body: JSON.stringify({ quantity: Math.round(item.quantity) }),
@@ -340,81 +532,30 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
     const safeDays = Math.min(90, Math.max(1, Math.round(body.days ?? 30)));
     const sinceMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
     try {
-      const data = await cloverEdgeFetch<{
-        elements?: Array<{
-          id: string;
-          total?: number;
-          payments?: { elements?: Array<{ taxAmount?: number }> };
-          discounts?: { elements?: Array<{ amount?: number }> };
-          lineItems?: {
-            elements?: Array<{ item?: { id?: string }; name?: string; price?: number; unitQty?: number }>;
-          };
-        }>;
-      }>(env, `/orders?expand=lineItems,payments,discounts&filter=createdTime>=${sinceMs}&limit=250`);
+      const pageSize = 1000;
+      const maxPages = 5;
+      const allOrders: CloverRawOrder[] = [];
 
-      const orders = Array.isArray(data.elements) ? data.elements : [];
-      const agg = new Map<string, { cloverId: string | null; name: string; units: number; grossCents: number }>();
-      let totalGrossCents = 0;
-      let totalTaxCents = 0;
-      let totalDiscountCents = 0;
-
-      for (const order of orders) {
-        if (typeof order.total === 'number' && order.total > 0) totalGrossCents += order.total;
-        for (const p of order.payments?.elements ?? []) {
-          if (typeof p.taxAmount === 'number' && p.taxAmount > 0) totalTaxCents += p.taxAmount;
-        }
-        for (const d of order.discounts?.elements ?? []) {
-          if (typeof d.amount === 'number') totalDiscountCents += Math.abs(d.amount);
-        }
-        for (const line of order.lineItems?.elements ?? []) {
-          const itemId = line.item?.id || null;
-          const rawName = (line.name || 'Unnamed Item').trim();
-          const key = itemId || rawName.toLowerCase();
-          const qty = typeof line.unitQty === 'number' && line.unitQty > 0 ? Math.max(1, Math.round(line.unitQty / 1000)) : 1;
-          const priceCents = typeof line.price === 'number' && line.price > 0 ? line.price : 0;
-          const existing = agg.get(key) ?? {
-            cloverId: itemId,
-            name: normalizeItemName(rawName),
-            units: 0,
-            grossCents: 0,
-          };
-          existing.units += qty;
-          existing.grossCents += priceCents * qty;
-          agg.set(key, existing);
-        }
+      for (let page = 0; page < maxPages; page += 1) {
+        if (page > 0) await edgeSleep(180);
+        const offset = page * pageSize;
+        const data = await cloverEdgeFetch<{ elements?: CloverRawOrder[] }>(
+          env,
+          `/orders?expand=lineItems,payments,discounts&filter=createdTime>=${sinceMs}&limit=${pageSize}&offset=${offset}`
+        );
+        const batch = Array.isArray(data.elements) ? data.elements : [];
+        allOrders.push(...batch);
+        if (batch.length < pageSize) break;
       }
 
-      const salesRows: SalesImportRow[] = Array.from(agg.values()).map((entry, idx) => ({
-        rowIndex: idx + 1,
-        clover_id: entry.cloverId,
-        upc: '',
-        name: entry.name,
-        units_sold: entry.units,
-        gross_sales: Math.round(entry.grossCents) / 100,
-        period_label: `Clover API (${safeDays}d)`,
-        matchedCloverId: entry.cloverId,
-        status: entry.cloverId ? 'matched' : 'unmatched',
-        issues: [],
-        include: true,
-      }));
-
-      const totalGross = Math.round(totalGrossCents) / 100;
+      const aggregated = aggregateCloverOrdersToSales(allOrders, safeDays);
       return json({
-        salesRows,
-        orderCount: orders.length,
-        metrics: {
-          orderCount: orders.length,
-          totalGross,
-          totalTax: Math.round(totalTaxCents) / 100,
-          totalDiscounts: Math.round(totalDiscountCents) / 100,
-          avgOrderValue: orders.length > 0 ? Math.round((totalGross / orders.length) * 100) / 100 : 0,
-          windowDays: safeDays,
-        },
+        ...aggregated,
         fetchedAt: new Date().toISOString(),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to sync Clover sales.';
-      return json({ error: 'clover_sales_failed', message: msg }, msg.includes('not configured') ? 400 : 502);
+      return json({ error: 'clover_sales_failed', message: msg }, resolveWorkerCloverStatus(err));
     }
   }
 

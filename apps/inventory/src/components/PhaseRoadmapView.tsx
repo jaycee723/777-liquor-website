@@ -9,6 +9,7 @@ import {
 import { apiConfig, inventoryApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { firebaseProjectConfig } from '../lib/firebase';
+import { DeployConnectorsPanel } from './DeployConnectorsPanel';
 
 interface PhaseRoadmapViewProps {
   section: Exclude<AppSection, 'inventory' | 'import'>;
@@ -363,6 +364,8 @@ export function PhaseRoadmapView({
             </div>
           )}
         </div>
+
+        <DeployConnectorsPanel onToast={onToast} />
 
         <button
           type="button"

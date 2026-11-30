@@ -380,63 +380,188 @@ export async function proxyCloverV3Request<T = unknown>(
   });
 }
 
+export class CloverApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'CloverApiError';
+    this.status = status;
+  }
+}
+
+export interface CloverRawOrder {
+  id: string;
+  total?: number;
+  state?: string;
+  testMode?: boolean;
+  payments?: { elements?: Array<{ amount?: number; taxAmount?: number }> };
+  discounts?: { elements?: Array<{ amount?: number }> };
+  lineItems?: {
+    elements?: Array<{
+      item?: { id?: string };
+      name?: string;
+      price?: number;
+      unitQty?: number;
+      refunded?: boolean;
+      exchanged?: boolean;
+    }>;
+  };
+}
+
+export function shouldRetryCloverStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+export function computeCloverRetryDelayMs(
+  attempt: number,
+  retryAfterHeader: string | null,
+  baseDelayMs = 450
+): number {
+  if (retryAfterHeader) {
+    const trimmed = retryAfterHeader.trim();
+    const numericSeconds = Number(trimmed);
+    if (Number.isFinite(numericSeconds) && numericSeconds >= 0) {
+      return Math.min(8_000, Math.max(200, Math.round(numericSeconds * 1000)));
+    }
+    const parsedDateMs = Date.parse(trimmed);
+    if (Number.isFinite(parsedDateMs)) {
+      const delta = parsedDateMs - Date.now();
+      if (delta > 0) return Math.min(8_000, Math.max(200, delta));
+    }
+  }
+  const exp = baseDelayMs * Math.pow(2, Math.max(0, attempt));
+  return Math.min(6_000, Math.round(exp));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function formatCloverHttpError(status: number, upstreamMessage?: string): string {
+  const detail = upstreamMessage?.trim();
+  if (status === 401) {
+    return detail
+      ? `Clover API token unauthorized (401): ${detail}`
+      : 'Clover API token unauthorized (401). Verify CLOVER_API_TOKEN and CLOVER_MERCHANT_ID.';
+  }
+  if (status === 403) {
+    return detail
+      ? `Clover API permission denied (403): ${detail}`
+      : 'Clover API permission denied (403). Confirm your token has Inventory, Orders, and Merchant scopes.';
+  }
+  if (status === 429) {
+    return 'Clover API rate limit reached (429 Too Many Requests). Please wait a few seconds and try again.';
+  }
+  return detail || `Clover API responded with status ${status}`;
+}
+
+export async function executeCloverFetchWithRetry<T>(
+  url: string,
+  token: string,
+  init: RequestInit = {},
+  options?: {
+    fetchFn?: typeof fetch;
+    sleepFn?: (ms: number) => Promise<void>;
+    maxRetries?: number;
+    timeoutMs?: number;
+  }
+): Promise<T> {
+  const fetchImpl = options?.fetchFn ?? globalThis.fetch.bind(globalThis);
+  const sleepImpl = options?.sleepFn ?? sleep;
+  const maxRetries = options?.maxRetries ?? 4;
+  const timeoutMs = options?.timeoutMs ?? 20_000;
+
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetchImpl(url, {
+        ...init,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        let upstreamMessage: string | undefined;
+        try {
+          const errBody = (await response.json()) as { message?: string };
+          if (errBody?.message) upstreamMessage = errBody.message;
+        } catch {
+          // Keep status-based message
+        }
+
+        if (shouldRetryCloverStatus(response.status) && attempt < maxRetries) {
+          const delayMs = computeCloverRetryDelayMs(
+            attempt,
+            response.headers.get('retry-after')
+          );
+          await sleepImpl(delayMs);
+          continue;
+        }
+
+        throw new CloverApiError(
+          formatCloverHttpError(response.status, upstreamMessage),
+          response.status
+        );
+      }
+
+      return (await response.json()) as T;
+    } catch (err) {
+      if (err instanceof CloverApiError) {
+        throw err;
+      }
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      lastError = isAbort
+        ? new CloverApiError('Clover REST API request timed out. Please try again.', 504)
+        : err instanceof Error
+          ? err
+          : new Error('Unable to reach Clover REST API.');
+
+      if (attempt < maxRetries) {
+        await sleepImpl(computeCloverRetryDelayMs(attempt, null));
+        continue;
+      }
+      throw lastError;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  throw lastError ?? new Error('Clover REST API request failed.');
+}
+
 async function cloverRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
   const { merchantId, token, baseUrl, status } = getCloverRuntimeConfig();
   if (!status.configured) {
-    throw new Error(
-      'Clover REST API is not configured on the server. Add CLOVER_MERCHANT_ID and CLOVER_API_TOKEN in Settings -> Secrets.'
+    throw new CloverApiError(
+      'Clover REST API is not configured on the server. Add CLOVER_MERCHANT_ID and CLOVER_API_TOKEN in Settings -> Secrets.',
+      400
     );
   }
 
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const normalizedPath = path.startsWith('/') || path.startsWith('?') ? path : `/${path}`;
   const url = `${baseUrl}/v3/merchants/${encodeURIComponent(merchantId)}${normalizedPath}`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const response = await fetch(url, {
-      ...init,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...(init.headers as Record<string, string> | undefined),
-      },
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      let detail = `Clover API responded with status ${response.status}`;
-      try {
-        const errBody = (await response.json()) as { message?: string };
-        if (errBody?.message) detail = errBody.message;
-      } catch {
-        // Keep generic message
-      }
-      throw new Error(detail);
-    }
-
-    return (await response.json()) as T;
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Clover REST API request timed out. Please try again.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+  return executeCloverFetchWithRetry<T>(url, token, init);
 }
 
 /**
  * Probes live Clover connectivity and loads merchant settings, categories, tax rates, and tags.
+ * Staggers probes into two small batches to respect Clover's merchant burst rate limits.
  */
 export async function fetchCloverMerchantOverview(): Promise<CloverMerchantOverview> {
   const { status } = getCloverRuntimeConfig();
 
-  const [merchantRes, categoriesRes, taxRatesRes, tagsRes, ordersProbe] = await Promise.allSettled([
+  const [merchantRes, categoriesRes, taxRatesRes] = await Promise.allSettled([
     cloverRequest<{
       name?: string;
       address?: { address1?: string; city?: string; state?: string; zip?: string };
@@ -448,6 +573,11 @@ export async function fetchCloverMerchantOverview(): Promise<CloverMerchantOverv
     cloverRequest<{
       elements?: Array<{ id: string; name?: string; rate?: number; isDefault?: boolean }>;
     }>('/tax_rates?limit=50'),
+  ]);
+
+  await sleep(120);
+
+  const [tagsRes, ordersProbe] = await Promise.allSettled([
     cloverRequest<{ elements?: Array<{ id: string; name?: string }> }>('/tags?limit=100'),
     cloverRequest<{ elements?: unknown[] }>('/orders?limit=1'),
   ]);
@@ -456,9 +586,11 @@ export async function fetchCloverMerchantOverview(): Promise<CloverMerchantOverv
     merchantRes.status === 'rejected' &&
     categoriesRes.status === 'rejected'
   ) {
+    const reason = merchantRes.reason;
+    if (reason instanceof CloverApiError) throw reason;
     throw new Error(
-      merchantRes.reason instanceof Error
-        ? merchantRes.reason.message
+      reason instanceof Error
+        ? reason.message
         : 'Unable to reach Clover REST API. Verify CLOVER_MERCHANT_ID and CLOVER_API_TOKEN.'
     );
   }
@@ -532,31 +664,55 @@ export async function createCloverCategory(name: string): Promise<CloverCategory
   };
 }
 
-export async function fetchCloverInventory(): Promise<{
-  items: CanonicalItem[];
-  needsNameFixCount: number;
-  missingCostCount: number;
-  fetchedAt: string;
-}> {
+export async function collectPaginatedCloverItems(
+  fetchPage: (limit: number, offset: number) => Promise<{ elements?: CloverRawItem[] }>,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    pageDelayMs?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+  }
+): Promise<CanonicalItem[]> {
+  const pageSize = options?.pageSize ?? 1000;
+  const maxPages = options?.maxPages ?? 25;
+  const pageDelayMs = options?.pageDelayMs ?? 180;
+  const sleepImpl = options?.sleepFn ?? sleep;
+
+  const seenIds = new Set<string>();
   const allRaw: CloverRawItem[] = [];
-  const pageSize = 100;
-  const maxPages = 20;
 
   for (let page = 0; page < maxPages; page += 1) {
+    if (page > 0 && pageDelayMs > 0) {
+      await sleepImpl(pageDelayMs);
+    }
     const offset = page * pageSize;
-    const data = await cloverRequest<{ elements?: CloverRawItem[] }>(
-      `/items?expand=categories,itemStock&limit=${pageSize}&offset=${offset}`
-    );
+    const data = await fetchPage(pageSize, offset);
     const batch = Array.isArray(data.elements) ? data.elements : [];
     for (const raw of batch) {
-      if (!raw.deleted) {
+      const id = String(raw.id || '').trim();
+      if (!raw.deleted && id && !seenIds.has(id)) {
+        seenIds.add(id);
         allRaw.push(raw);
       }
     }
     if (batch.length < pageSize) break;
   }
 
-  const items = allRaw.map(mapCloverItemToCanonical);
+  return allRaw.map(mapCloverItemToCanonical);
+}
+
+export async function fetchCloverInventory(): Promise<{
+  items: CanonicalItem[];
+  needsNameFixCount: number;
+  missingCostCount: number;
+  fetchedAt: string;
+}> {
+  const items = await collectPaginatedCloverItems((limit, offset) =>
+    cloverRequest<{ elements?: CloverRawItem[] }>(
+      `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
+    )
+  );
+
   const needsNameFixCount = items.filter((i) => i.name !== i.normalized_name).length;
   const missingCostCount = items.filter((i) => i.cost === null).length;
 
@@ -579,6 +735,7 @@ export async function createItemInClover(
     });
 
     if (created.id && Number.isFinite(item.quantity) && item.quantity >= 0) {
+      await sleep(120);
       await cloverRequest(`/item_stocks/${encodeURIComponent(created.id)}`, {
         method: 'POST',
         body: JSON.stringify({ quantity: Math.round(item.quantity) }),
@@ -615,7 +772,12 @@ export async function pushItemsToClover(
 
   const bounded = items.slice(0, 50);
 
-  for (const item of bounded) {
+  for (let idx = 0; idx < bounded.length; idx += 1) {
+    const item = bounded[idx];
+    if (idx > 0) {
+      await sleep(150);
+    }
+
     const id = (item.clover_id || '').trim();
     const isLocalDraft =
       id.startsWith('DRAFT-') || id.startsWith('IMP-') || id.startsWith('CLV-');
@@ -647,6 +809,7 @@ export async function pushItemsToClover(
       });
 
       if (options?.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
+        await sleep(120);
         await cloverRequest(`/item_stocks/${encodeURIComponent(id)}`, {
           method: 'POST',
           body: JSON.stringify({ quantity: Math.round(item.quantity) }),
@@ -673,34 +836,24 @@ export async function pushItemsToClover(
   return { updatedCount, failedCount, results };
 }
 
-export async function fetchCloverSales(days = 30): Promise<{
+export function aggregateCloverOrdersToSales(
+  rawOrders: CloverRawOrder[],
+  safeDays: number
+): {
   salesRows: SalesImportRow[];
   orderCount: number;
   metrics: CloverSalesMetrics;
-  fetchedAt: string;
-}> {
-  const safeDays = Math.min(90, Math.max(1, Math.round(days)));
-  const sinceMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+} {
+  const seenOrderIds = new Set<string>();
+  const orders: CloverRawOrder[] = [];
+  for (const order of rawOrders) {
+    if (!order || order.testMode) continue;
+    const id = String(order.id || '').trim();
+    if (id && seenOrderIds.has(id)) continue;
+    if (id) seenOrderIds.add(id);
+    orders.push(order);
+  }
 
-  const data = await cloverRequest<{
-    elements?: Array<{
-      id: string;
-      total?: number;
-      state?: string;
-      payments?: { elements?: Array<{ amount?: number; taxAmount?: number }> };
-      discounts?: { elements?: Array<{ amount?: number }> };
-      lineItems?: {
-        elements?: Array<{
-          item?: { id?: string };
-          name?: string;
-          price?: number;
-          unitQty?: number;
-        }>;
-      };
-    }>;
-  }>(`/orders?expand=lineItems,payments,discounts&filter=createdTime>=${sinceMs}&limit=250`);
-
-  const orders = Array.isArray(data.elements) ? data.elements : [];
   const agg = new Map<
     string,
     { cloverId: string | null; name: string; units: number; grossCents: number }
@@ -727,6 +880,7 @@ export async function fetchCloverSales(days = 30): Promise<{
 
     const lines = order.lineItems?.elements ?? [];
     for (const line of lines) {
+      if (line.refunded || line.exchanged) continue;
       const itemId = line.item?.id || null;
       const rawName = (line.name || 'Unnamed Item').trim();
       const key = itemId || rawName.toLowerCase();
@@ -748,7 +902,8 @@ export async function fetchCloverSales(days = 30): Promise<{
     }
   }
 
-  const salesRows: SalesImportRow[] = Array.from(agg.values()).map((entry, idx) => ({
+  const sortedEntries = Array.from(agg.values()).sort((a, b) => b.grossCents - a.grossCents);
+  const salesRows: SalesImportRow[] = sortedEntries.map((entry, idx) => ({
     rowIndex: idx + 1,
     clover_id: entry.cloverId,
     upc: '',
@@ -779,6 +934,35 @@ export async function fetchCloverSales(days = 30): Promise<{
       avgOrderValue,
       windowDays: safeDays,
     },
+  };
+}
+
+export async function fetchCloverSales(days = 30): Promise<{
+  salesRows: SalesImportRow[];
+  orderCount: number;
+  metrics: CloverSalesMetrics;
+  fetchedAt: string;
+}> {
+  const safeDays = Math.min(90, Math.max(1, Math.round(days)));
+  const sinceMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+  const pageSize = 1000;
+  const maxPages = 5;
+  const allOrders: CloverRawOrder[] = [];
+
+  for (let page = 0; page < maxPages; page += 1) {
+    if (page > 0) await sleep(180);
+    const offset = page * pageSize;
+    const data = await cloverRequest<{ elements?: CloverRawOrder[] }>(
+      `/orders?expand=lineItems,payments,discounts&filter=createdTime>=${sinceMs}&limit=${pageSize}&offset=${offset}`
+    );
+    const batch = Array.isArray(data.elements) ? data.elements : [];
+    allOrders.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+
+  const aggregated = aggregateCloverOrdersToSales(allOrders, safeDays);
+  return {
+    ...aggregated,
     fetchedAt: new Date().toISOString(),
   };
 }

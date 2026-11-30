@@ -11,16 +11,19 @@ import type {
   EnrichResponse,
 } from './src/types/inventory.ts';
 import {
-  OnlineEnrichInput,
+  getEnrichmentConnectorsStatus,
+  parseEnrichRequestBody,
   runOnlineEnrichment,
+  toProxiedImageUrl,
+  verifyExternalImageUrl,
 } from './server/enrichmentService.ts';
 import {
   assertSafePublicUrl,
   parseAndValidateExternalUrl,
   sanitizeText,
-  sanitizeUpc,
 } from './server/security.ts';
 import {
+  CloverApiError,
   createCloverCategory,
   createItemInClover,
   fetchCloverInventory,
@@ -31,6 +34,44 @@ import {
   pushItemsToClover,
   validateCloverV3ResourcePath,
 } from './server/cloverService.ts';
+import {
+  ConnectorError,
+  deployWorkerToCloudflare,
+  dispatchGitHubDeployWorkflow,
+  fetchCloudflareOverview,
+  fetchGitHubOverview,
+  getConnectorsRuntimeConfig,
+  syncAndPushWorkspaceToGitHub,
+} from './server/deployConnectorService.ts';
+
+function resolveCloverErrorStatus(err: unknown): number {
+  if (err instanceof CloverApiError) {
+    if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 429) {
+      return err.status;
+    }
+    return 502;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  return msg.includes('not configured') ? 400 : 502;
+}
+
+function resolveConnectorErrorStatus(err: unknown): number {
+  if (err instanceof ConnectorError) {
+    if (
+      err.status === 400 ||
+      err.status === 401 ||
+      err.status === 403 ||
+      err.status === 404 ||
+      err.status === 409 ||
+      err.status === 422 ||
+      err.status === 429
+    ) {
+      return err.status;
+    }
+    return 502;
+  }
+  return 502;
+}
 
 const ENRICH_JOBS = new Map<string, EnrichJobStatusResponse>();
 const MAX_STORED_JOBS = 100;
@@ -61,88 +102,10 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const ALLOWED_TASKS = new Set<EnrichLookupType>([
-  'upc_lookup',
-  'logo',
-  'image',
-  'vendor_cost',
-  'gemini_context',
-]);
-
-function parseEnrichRequestBody(
-  body: unknown,
-  defaultTasks: EnrichLookupType[]
-): { ok: true; data: OnlineEnrichInput } | { ok: false; message: string } {
-  if (!body || typeof body !== 'object') {
-    return { ok: false, message: 'JSON body is required.' };
-  }
-  const raw = body as Record<string, unknown>;
-  const rawItem = (raw.item && typeof raw.item === 'object' ? raw.item : raw) as Record<
-    string,
-    unknown
-  >;
-
-  const cloverId = sanitizeText(rawItem.clover_id ?? raw.clover_id ?? 'UNKNOWN', 64);
-  const name = sanitizeText(rawItem.name ?? rawItem.normalized_name ?? '', 200);
-  const normalizedName = sanitizeText(rawItem.normalized_name ?? name, 200);
-
-  if (!name && !normalizedName && !sanitizeUpc(rawItem.upc)) {
-    return { ok: false, message: 'Provide an item name or UPC barcode to run an online lookup.' };
-  }
-
-  const rawTasks = Array.isArray(raw.tasks)
-    ? raw.tasks
-    : Array.isArray(raw.lookupTypes)
-      ? raw.lookupTypes
-      : defaultTasks;
-
-  const tasks = rawTasks.filter(
-    (t): t is EnrichLookupType => typeof t === 'string' && ALLOWED_TASKS.has(t as EnrichLookupType)
-  );
-
-  const safeTasks = tasks.length > 0 ? tasks : defaultTasks;
-
-  const parseOptionalNum = (val: unknown): number | null => {
-    if (typeof val === 'number' && Number.isFinite(val)) return val;
-    return null;
-  };
-
-  const hi5Raw = rawItem.hi5_eligible;
-  const hi5Eligible =
-    hi5Raw === 'Yes' || hi5Raw === 'No' || hi5Raw === 'Confirm' ? hi5Raw : 'No';
-
-  return {
-    ok: true,
-    data: {
-      item: {
-        clover_id: cloverId || 'UNKNOWN',
-        name: name || normalizedName,
-        normalized_name: normalizedName || name,
-        brand: sanitizeText(rawItem.brand ?? '', 100),
-        category: sanitizeText(rawItem.category ?? 'Uncategorized', 60) || 'Uncategorized',
-        subcategory: sanitizeText(rawItem.subcategory ?? '', 60),
-        upc: sanitizeUpc(rawItem.upc),
-        price: parseOptionalNum(rawItem.price) ?? 0,
-        cost: parseOptionalNum(rawItem.cost),
-        vendor: sanitizeText(rawItem.vendor ?? '', 100) || null,
-        unit_size: sanitizeText(rawItem.unit_size ?? '', 40),
-        sell_pack_qty: parseOptionalNum(rawItem.sell_pack_qty),
-        packs_per_case: parseOptionalNum(rawItem.packs_per_case),
-        hi5_eligible: hi5Eligible,
-        logo_url: typeof rawItem.logo_url === 'string' ? rawItem.logo_url.slice(0, 1024) : null,
-        image_url: typeof rawItem.image_url === 'string' ? rawItem.image_url.slice(0, 1024) : null,
-      },
-      tasks: safeTasks,
-      customQuery: sanitizeText(raw.customQuery ?? '', 180) || undefined,
-      brandWebsite: sanitizeText(raw.brandWebsite ?? '', 180) || undefined,
-    },
-  };
-}
-
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // Health & capability status
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -152,6 +115,7 @@ async function createApp() {
         process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
     );
     const clover = getCloverRuntimeConfig().status;
+    const connectors = getConnectorsRuntimeConfig().status;
     res.json({
       ok: true,
       service: '777-inventory',
@@ -159,6 +123,8 @@ async function createApp() {
       onlineEnrichmentReady: true,
       geminiConfigured: hasGeminiKey,
       cloverConfigured: clover.configured,
+      githubConfigured: connectors.github.configured,
+      cloudflareConfigured: connectors.cloudflare.configured,
     });
   });
 
@@ -173,8 +139,7 @@ async function createApp() {
       res.json(overview);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch Clover merchant settings.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_overview_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_overview_failed', message: msg });
     }
   });
 
@@ -189,8 +154,7 @@ async function createApp() {
       res.status(201).json(created);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to create Clover category.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_category_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_category_failed', message: msg });
     }
   });
 
@@ -200,8 +164,7 @@ async function createApp() {
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch Clover inventory.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_sync_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_sync_failed', message: msg });
     }
   });
 
@@ -220,8 +183,7 @@ async function createApp() {
       res.status(201).json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to create Clover item.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_create_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_create_failed', message: msg });
     }
   });
 
@@ -241,8 +203,7 @@ async function createApp() {
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to push updates to Clover POS.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_push_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_push_failed', message: msg });
     }
   });
 
@@ -253,8 +214,7 @@ async function createApp() {
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch Clover sales orders.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_sales_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_sales_failed', message: msg });
     }
   });
 
@@ -271,8 +231,7 @@ async function createApp() {
       res.json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Clover v3 GET request failed.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_v3_get_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_v3_get_failed', message: msg });
     }
   });
 
@@ -288,8 +247,68 @@ async function createApp() {
       res.json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Clover v3 POST request failed.';
-      const status = msg.includes('not configured') ? 400 : 502;
-      res.status(status).json({ error: 'clover_v3_post_failed', message: msg });
+      res.status(resolveCloverErrorStatus(err)).json({ error: 'clover_v3_post_failed', message: msg });
+    }
+  });
+
+  // Server-side GitHub Repository & Cloudflare Workers Connectors (secrets read strictly from process.env)
+  app.get('/api/connectors/status', (_req: Request, res: Response) => {
+    res.json(getConnectorsRuntimeConfig().status);
+  });
+
+  app.get('/api/connectors/github/overview', async (_req: Request, res: Response) => {
+    try {
+      const overview = await fetchGitHubOverview();
+      res.json(overview);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch GitHub repository status.';
+      res.status(resolveConnectorErrorStatus(err)).json({ error: 'github_overview_failed', message: msg });
+    }
+  });
+
+  app.post('/api/connectors/github/push', async (req: Request, res: Response) => {
+    const commitMessage =
+      typeof req.body?.commitMessage === 'string' ? req.body.commitMessage : undefined;
+    try {
+      const result = await syncAndPushWorkspaceToGitHub(commitMessage);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to push workspace to GitHub.';
+      res.status(resolveConnectorErrorStatus(err)).json({ error: 'github_push_failed', message: msg });
+    }
+  });
+
+  app.post('/api/connectors/github/dispatch-workflow', async (_req: Request, res: Response) => {
+    try {
+      const result = await dispatchGitHubDeployWorkflow();
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to trigger GitHub Actions workflow.';
+      res.status(resolveConnectorErrorStatus(err)).json({ error: 'github_dispatch_failed', message: msg });
+    }
+  });
+
+  app.get('/api/connectors/cloudflare/overview', async (_req: Request, res: Response) => {
+    try {
+      const overview = await fetchCloudflareOverview();
+      res.json(overview);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch Cloudflare Worker status.';
+      res
+        .status(resolveConnectorErrorStatus(err))
+        .json({ error: 'cloudflare_overview_failed', message: msg });
+    }
+  });
+
+  app.post('/api/connectors/cloudflare/deploy', async (_req: Request, res: Response) => {
+    try {
+      const result = await deployWorkerToCloudflare();
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to deploy Worker to Cloudflare.';
+      res
+        .status(resolveConnectorErrorStatus(err))
+        .json({ error: 'cloudflare_deploy_failed', message: msg });
     }
   });
 
@@ -368,6 +387,11 @@ async function createApp() {
       }
     };
 
+  // Enrichment connector readiness status (Google Search / Gemini, UPC databases, Brand Media)
+  app.get('/api/enrich/status', (_req: Request, res: Response) => {
+    res.json(getEnrichmentConnectorsStatus());
+  });
+
   app.post('/api/enrich/upc', makeEnrichHandler(['upc_lookup']));
   app.post('/api/enrich/media', makeEnrichHandler(['logo', 'image']));
   app.post('/api/enrich/vendor-price', makeEnrichHandler(['vendor_cost']));
@@ -389,7 +413,6 @@ async function createApp() {
       res.status(400).json({ error: 'invalid_url', message: check.reason });
       return;
     }
-    const { verifyExternalImageUrl, toProxiedImageUrl } = await import('./server/enrichmentService.ts');
     const verified = await verifyExternalImageUrl(check.url.toString());
     if (!verified) {
       res.status(422).json({

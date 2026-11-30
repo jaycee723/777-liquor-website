@@ -121,13 +121,25 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
 
   const host = checked.url.hostname.replace(/^\[|\]$/g, '');
   if (net.isIP(host) === 0) {
-    const records = await dns.lookup(host, { all: true });
-    if (!records || records.length === 0) {
-      throw new Error('Could not resolve external host.');
-    }
-    for (const rec of records) {
-      if (isPrivateIpAddress(rec.address)) {
-        throw new Error('Resolved host points to a private or restricted IP address.');
+    try {
+      const records = await dns.lookup(host, { all: true });
+      if (!records || records.length === 0) {
+        throw new Error('Could not resolve external host.');
+      }
+      for (const rec of records) {
+        if (isPrivateIpAddress(rec.address)) {
+          throw new Error('Resolved host points to a private or restricted IP address.');
+        }
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      const msg = err instanceof Error ? err.message : '';
+      const isUnimplementedEdgeDns =
+        code === 'ERR_NOT_IMPLEMENTED' ||
+        /not implemented/i.test(msg) ||
+        typeof dns.lookup !== 'function';
+      if (!isUnimplementedEdgeDns) {
+        throw err;
       }
     }
   }

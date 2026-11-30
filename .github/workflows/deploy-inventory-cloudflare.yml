@@ -42,12 +42,16 @@ jobs:
           npx tsx --test
           server/security.test.ts
           server/cloverService.test.ts
+          server/deployConnectorService.test.ts
+          server/enrichmentService.test.ts
           src/services/cloverService.test.ts
           src/services/apiClient.test.ts
           src/utils/inventoryRules.test.ts
           src/utils/importEngine.test.ts
           src/utils/enrichmentPricingRules.test.ts
           src/utils/barcodeScanner.test.ts
+          src/utils/shelfLabels.test.ts
+          src/utils/labelStudioEngine.test.ts
           src/utils/phase4Engines.test.ts
 
       - name: Build production SPA for inventory.777liquor.com

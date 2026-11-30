@@ -4,6 +4,7 @@ import {
   BulkPatchPayload,
   CanonicalItem,
   CoolerDoorPushResponse,
+  CreateLabelTemplatePayload,
   EnrichProposal,
   EnrichRequest,
   EnrichResponse,
@@ -12,12 +13,17 @@ import {
   InvoiceOcrResponse,
   ItemsQueryParams,
   ItemsResponse,
+  LabelQueueEntry,
+  LabelTemplate,
   PatchItemPayload,
   PricingApplyRequest,
   PricingApplyResponse,
   PricingSuggestionsResponse,
   ProductSuggestion,
+  RenderLabelsRequest,
+  RenderLabelsResponse,
   ToastExportResponse,
+  UpdateLabelTemplatePayload,
 } from '../types/inventory';
 import {
   calculateMarginPercent,
@@ -38,6 +44,10 @@ import {
   buildFullInventoryCsvExport,
   buildToastRetailCsvExport,
 } from '../utils/phase4Engines';
+import {
+  buildCustomTemplateAveryHtml,
+  createStarterLabelTemplates,
+} from '../utils/labelStudioEngine';
 import { ApiError } from '../services/apiError';
 import { SEED_INVENTORY_ITEMS } from './mockData';
 import {
@@ -49,6 +59,37 @@ const STORAGE_KEY = '777_inventory_mock_items_v1';
 const SALES_STORAGE_KEY = '777_inventory_mock_sales_v1';
 const PREVIEW_TOKEN_STORAGE_KEY = '777_inventory_mock_pricing_token_v1';
 const COOLER_DOOR_STORAGE_KEY = '777_inventory_mock_cooler_door_v1';
+const LABEL_TEMPLATES_STORAGE_KEY = '777_inventory_mock_label_templates_v1';
+
+let inMemoryLabelTemplates: LabelTemplate[] | null = null;
+
+function loadLabelTemplates(): LabelTemplate[] {
+  if (inMemoryLabelTemplates) return inMemoryLabelTemplates;
+  try {
+    const raw = window.localStorage.getItem(LABEL_TEMPLATES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LabelTemplate[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        inMemoryLabelTemplates = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback to starter templates
+  }
+  const starters = createStarterLabelTemplates();
+  inMemoryLabelTemplates = starters;
+  return starters;
+}
+
+function saveLabelTemplates(templates: LabelTemplate[]): void {
+  inMemoryLabelTemplates = templates;
+  try {
+    window.localStorage.setItem(LABEL_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const HAWAII_PRODUCT_SUGGESTIONS: ProductSuggestion[] = [
   {
@@ -244,25 +285,35 @@ function selectCategoryAsset(item: CanonicalItem): string {
   return LOGO_SPIRITS;
 }
 
+let memoryItems: CanonicalItem[] | null = null;
+
 function loadItems(): CanonicalItem[] {
+  if (memoryItems) return memoryItems;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return structuredClone(SEED_INVENTORY_ITEMS);
+    if (!raw) {
+      memoryItems = structuredClone(SEED_INVENTORY_ITEMS);
+      return memoryItems;
+    }
     const parsed = JSON.parse(raw) as CanonicalItem[];
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return structuredClone(SEED_INVENTORY_ITEMS);
+      memoryItems = structuredClone(SEED_INVENTORY_ITEMS);
+      return memoryItems;
     }
-    return parsed;
+    memoryItems = parsed;
+    return memoryItems;
   } catch {
-    return structuredClone(SEED_INVENTORY_ITEMS);
+    memoryItems = structuredClone(SEED_INVENTORY_ITEMS);
+    return memoryItems;
   }
 }
 
 function saveItems(items: CanonicalItem[]): void {
+  memoryItems = items;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
   } catch {
-    // Ignore storage quota errors in private contexts
+    // Keep full catalog in memoryItems if browser localStorage 5MB quota is exceeded
   }
 }
 
@@ -825,9 +876,11 @@ export const mockEngine = {
     saveAnalytics(structuredClone(EMPTY_ANALYTICS));
     try {
       window.localStorage.removeItem(COOLER_DOOR_STORAGE_KEY);
+      window.localStorage.removeItem(LABEL_TEMPLATES_STORAGE_KEY);
     } catch {
       // ignore storage errors
     }
+    inMemoryLabelTemplates = createStarterLabelTemplates();
     rotatePreviewToken();
   },
 
@@ -914,6 +967,92 @@ export const mockEngine = {
     } catch {
       return null;
     }
+  },
+
+  // Phase 5: Label Studio Templates CRUD & Render Sheet
+  async getLabelTemplates(): Promise<LabelTemplate[]> {
+    await simulateLatency(50);
+    return structuredClone(loadLabelTemplates());
+  },
+
+  async createLabelTemplate(payload: CreateLabelTemplatePayload): Promise<LabelTemplate> {
+    await simulateLatency(70);
+    const trimmedName = payload.name.trim();
+    if (!trimmedName) {
+      throw new ApiError('Template name is required.', { status: 400, code: 'INVALID_TEMPLATE' });
+    }
+    const templates = loadLabelTemplates();
+    const created: LabelTemplate = {
+      id: `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmedName.slice(0, 80),
+      preset: payload.preset,
+      elements: structuredClone(payload.elements),
+      isStarter: false,
+      updated_at: new Date().toISOString(),
+    };
+    saveLabelTemplates([created, ...templates]);
+    return structuredClone(created);
+  },
+
+  async updateLabelTemplate(
+    id: string,
+    payload: UpdateLabelTemplatePayload
+  ): Promise<LabelTemplate> {
+    await simulateLatency(70);
+    const templates = loadLabelTemplates();
+    const idx = templates.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      throw new ApiError('Label template not found.', { status: 404, code: 'NOT_FOUND' });
+    }
+    const existing = templates[idx];
+    const nextName =
+      payload.name !== undefined ? payload.name.trim().slice(0, 80) : existing.name;
+    if (!nextName) {
+      throw new ApiError('Template name cannot be empty.', { status: 400, code: 'INVALID_TEMPLATE' });
+    }
+    const updated: LabelTemplate = {
+      ...existing,
+      name: nextName,
+      preset: payload.preset ?? existing.preset,
+      elements: payload.elements ? structuredClone(payload.elements) : existing.elements,
+      updated_at: new Date().toISOString(),
+    };
+    const nextList = [...templates];
+    nextList[idx] = updated;
+    saveLabelTemplates(nextList);
+    return structuredClone(updated);
+  },
+
+  async deleteLabelTemplate(id: string): Promise<{ deleted: true; id: string }> {
+    await simulateLatency(60);
+    const templates = loadLabelTemplates();
+    const remaining = templates.filter((t) => t.id !== id);
+    if (remaining.length === templates.length) {
+      throw new ApiError('Label template not found.', { status: 404, code: 'NOT_FOUND' });
+    }
+    saveLabelTemplates(remaining.length > 0 ? remaining : createStarterLabelTemplates());
+    return { deleted: true, id };
+  },
+
+  async renderLabelsSheet(payload: RenderLabelsRequest): Promise<RenderLabelsResponse> {
+    await simulateLatency(50);
+    const catalog = loadItems();
+    const byId = new Map(catalog.map((item) => [item.clover_id, item]));
+    const queue: LabelQueueEntry[] = [];
+    for (const row of payload.items) {
+      const found = byId.get(row.clover_id);
+      if (found) {
+        queue.push({ item: found, copies: row.copies });
+      }
+    }
+    const rendered = buildCustomTemplateAveryHtml(queue, payload.preset, payload.elements, {
+      startOffset: payload.startOffset,
+      showBordersOnPrint: payload.showBordersOnPrint,
+    });
+    return {
+      ...rendered,
+      preset: payload.preset,
+    };
   },
 };
 

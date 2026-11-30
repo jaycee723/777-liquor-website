@@ -32,7 +32,7 @@ DO THESE STEPS IN ORDER:
    - Set `defaults.run.working-directory: apps/inventory` and `workingDirectory: apps/inventory` on `cloudflare/wrangler-action@v3`, and trigger on `push` to `main` with `paths: ['apps/inventory/**', '.github/workflows/deploy-inventory-cloudflare.yml']`.
 
 5. VERIFY & REPORT
-   - Run `npm ci && npm run lint && npm run build` inside `apps/inventory/`.
+   - Run `npm install && npm run lint && npm test && npm run build` inside `apps/inventory/`.
    - Push to `main`, check the GitHub Actions run status, and fix any workflow errors until green.
    - Confirm the required secrets checklist for the repo/Cloudflare:
      - GitHub Repo Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`

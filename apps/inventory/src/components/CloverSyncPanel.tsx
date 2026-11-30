@@ -57,6 +57,8 @@ export function CloverSyncPanel({
   const [createDraftsOnPush, setCreateDraftsOnPush] = useState(false);
   const [syncResult, setSyncResult] = useState<CloverSyncInventoryResponse | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [filterQuery, setFilterQuery] = useState('');
+  const [onlyNameFixes, setOnlyNameFixes] = useState(false);
 
   // Sales Reports & Metrics state
   const [salesWindowDays, setSalesWindowDays] = useState<7 | 30 | 60 | 90>(30);
@@ -271,6 +273,22 @@ export function CloverSyncPanel({
     () => (syncResult?.items ?? []).filter((i) => i.name !== i.normalized_name),
     [syncResult]
   );
+
+  const filteredSyncItems = useMemo(() => {
+    const source = syncResult?.items ?? [];
+    const q = filterQuery.trim().toLowerCase();
+    return source.filter((item) => {
+      if (onlyNameFixes && item.name === item.normalized_name) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.normalized_name.toLowerCase().includes(q) ||
+        item.upc.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.clover_id.toLowerCase().includes(q)
+      );
+    });
+  }, [syncResult, filterQuery, onlyNameFixes]);
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => {
@@ -551,6 +569,35 @@ export function CloverSyncPanel({
                 </button>
               </div>
 
+              <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-3 flex-1">
+                  <label htmlFor="clover-review-search" className="sr-only">
+                    Filter pulled Clover SKUs
+                  </label>
+                  <input
+                    id="clover-review-search"
+                    type="search"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    placeholder="Search Clover SKU, name, UPC, or category…"
+                    className="h-9 w-full sm:w-72 px-3 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                  />
+                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={onlyNameFixes}
+                      onChange={(e) => setOnlyNameFixes(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                    />
+                    <span>Needs name fix only ({itemsNeedingNameFix.length.toLocaleString()})</span>
+                  </label>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                  Showing {Math.min(100, filteredSyncItems.length).toLocaleString()} of{' '}
+                  {filteredSyncItems.length.toLocaleString()} matching SKUs
+                </span>
+              </div>
+
               <div className="overflow-x-auto max-h-[420px]">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
@@ -564,7 +611,7 @@ export function CloverSyncPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {syncResult.items.slice(0, 100).map((item) => {
+                    {filteredSyncItems.slice(0, 100).map((item) => {
                       const changed = item.name !== item.normalized_name;
                       const checked = selectedIds.has(item.clover_id);
                       return (

@@ -11,6 +11,7 @@ import {
   CheckSquare,
   RotateCcw,
   ScanBarcode,
+  Printer,
 } from 'lucide-react';
 import {
   CanonicalItem,
@@ -30,11 +31,13 @@ import { findItemByBarcode } from '../utils/barcodeScanner';
 import { BrandThumbnail } from './BrandThumbnail';
 import { InlineNumericCell } from './InlineEditCell';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
+import { ShelfLabelModal } from './ShelfLabelModal';
 
 interface InventoryGridProps {
   onToast: (tone: 'success' | 'error', text: string) => void;
   onOpenScanner?: () => void;
   scannedBarcode?: { code: string; nonce: number } | null;
+  onSendToLabelStudio?: (items: CanonicalItem[]) => void;
 }
 
 const FLAG_META: Record<ItemFlag, { label: string; className: string }> = {
@@ -77,6 +80,7 @@ export function InventoryGrid({
   onToast,
   onOpenScanner,
   scannedBarcode,
+  onSendToLabelStudio,
 }: InventoryGridProps) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -115,6 +119,9 @@ export function InventoryGrid({
   const [bulkVendor, setBulkVendor] = useState('');
   const [bulkHi5, setBulkHi5] = useState<Hi5Status | ''>('');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [labelModalOpen, setLabelModalOpen] = useState(false);
+  const [labelModalItems, setLabelModalItems] = useState<CanonicalItem[]>([]);
+  const [loadingLabelItems, setLoadingLabelItems] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -319,6 +326,78 @@ export function InventoryGrid({
     } finally {
       setBulkBusy(false);
     }
+  };
+
+  const handleOpenShelfLabelModal = async () => {
+    if (selectedIds.size === 0) return;
+    const onPageMap = new Map(items.map((item) => [item.clover_id, item]));
+    const missingFromCurrentPage = Array.from(selectedIds).some((id) => !onPageMap.has(id));
+
+    if (!missingFromCurrentPage) {
+      const resolved = Array.from(selectedIds)
+        .map((id) => onPageMap.get(id))
+        .filter((item): item is CanonicalItem => Boolean(item));
+      setLabelModalItems(resolved);
+      setLabelModalOpen(true);
+      return;
+    }
+
+    setLoadingLabelItems(true);
+    try {
+      const allCatalog = await inventoryApi.getAllItemsForMatching();
+      const catalogMap = new Map(allCatalog.map((item) => [item.clover_id, item]));
+      const resolved = Array.from(selectedIds)
+        .map((id) => catalogMap.get(id) ?? onPageMap.get(id))
+        .filter((item): item is CanonicalItem => Boolean(item));
+      setLabelModalItems(resolved);
+      setLabelModalOpen(true);
+    } catch (err) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to load selected items for label printing.'
+      );
+    } finally {
+      setLoadingLabelItems(false);
+    }
+  };
+
+  const handleSendSelectedToLabelStudio = async () => {
+    if (!onSendToLabelStudio || selectedIds.size === 0) return;
+    const onPageMap = new Map(items.map((item) => [item.clover_id, item]));
+    const missingFromPage = Array.from(selectedIds).filter((id) => !onPageMap.has(id));
+    if (missingFromPage.length === 0) {
+      const resolved = Array.from(selectedIds)
+        .map((id) => onPageMap.get(id))
+        .filter((item): item is CanonicalItem => Boolean(item));
+      onSendToLabelStudio(resolved);
+      return;
+    }
+
+    setLoadingLabelItems(true);
+    try {
+      const allCatalog = await inventoryApi.getAllItemsForMatching();
+      const catalogMap = new Map(allCatalog.map((item) => [item.clover_id, item]));
+      const resolved = Array.from(selectedIds)
+        .map((id) => catalogMap.get(id) ?? onPageMap.get(id))
+        .filter((item): item is CanonicalItem => Boolean(item));
+      onSendToLabelStudio(resolved);
+    } catch (err) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to send selected items to Label Studio.'
+      );
+    } finally {
+      setLoadingLabelItems(false);
+    }
+  };
+
+  const handleRemoveLabelItem = (cloverId: string) => {
+    setLabelModalItems((prev) => prev.filter((item) => item.clover_id !== cloverId));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(cloverId);
+      return next;
+    });
   };
 
   const startRange = total === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -620,6 +699,31 @@ export function InventoryGrid({
                 <option value="No">HI-5: No (Exempt)</option>
                 <option value="Confirm">HI-5: Confirm</option>
               </select>
+
+              <button
+                type="button"
+                disabled={bulkBusy || loadingLabelItems}
+                onClick={() => void handleOpenShelfLabelModal()}
+                data-testid="bulk-print-labels-btn"
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {loadingLabelItems ? 'Loading Labels…' : `Print Shelf Labels (${selectedIds.size})`}
+                </span>
+              </button>
+
+              {onSendToLabelStudio && (
+                <button
+                  type="button"
+                  disabled={bulkBusy || loadingLabelItems}
+                  onClick={() => void handleSendSelectedToLabelStudio()}
+                  data-testid="bulk-open-label-studio-btn"
+                  className="h-9 px-3 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  Open in Label Studio
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1039,6 +1143,15 @@ export function InventoryGrid({
         categories={facets.categories}
         onClose={() => setActiveItem(null)}
         onSave={handlePatchItem}
+      />
+
+      {/* Printable Shelf Labels Modal */}
+      <ShelfLabelModal
+        open={labelModalOpen}
+        items={labelModalItems}
+        onRemoveItem={handleRemoveLabelItem}
+        onClose={() => setLabelModalOpen(false)}
+        onToast={onToast}
       />
     </div>
   );

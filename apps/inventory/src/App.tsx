@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import { AppSection } from './types/inventory';
+import { AppSection, CanonicalItem } from './types/inventory';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LoginGate } from './components/LoginGate';
@@ -16,6 +16,7 @@ import { PricingReview } from './components/PricingReview';
 import { SalesAnalytics } from './components/SalesAnalytics';
 import { ProductSuggestions } from './components/ProductSuggestions';
 import { ExportsPushCenter } from './components/ExportsPushCenter';
+import { LabelStudio } from './components/LabelStudio';
 import { PhaseRoadmapView } from './components/PhaseRoadmapView';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
@@ -30,6 +31,7 @@ function OperationsConsole() {
   const [scannedBarcode, setScannedBarcode] = useState<{ code: string; nonce: number } | null>(
     null
   );
+  const [labelStudioSeedItems, setLabelStudioSeedItems] = useState<CanonicalItem[]>([]);
 
   const showToast = useCallback((tone: 'success' | 'error', text: string) => {
     const id = Date.now();
@@ -43,6 +45,15 @@ function OperationsConsole() {
     setScannerOpen(false);
     setActiveSection('inventory');
     setScannedBarcode({ code, nonce: Date.now() });
+  }, []);
+
+  const handleSendToLabelStudio = useCallback((selectedItems: CanonicalItem[]) => {
+    setLabelStudioSeedItems(selectedItems);
+    setActiveSection('labels');
+  }, []);
+
+  const handleClearLabelStudioSeed = useCallback(() => {
+    setLabelStudioSeedItems([]);
   }, []);
 
   if (!user) {
@@ -68,6 +79,7 @@ function OperationsConsole() {
             onToast={showToast}
             onOpenScanner={() => setScannerOpen(true)}
             scannedBarcode={scannedBarcode}
+            onSendToLabelStudio={handleSendToLabelStudio}
           />
         ) : activeSection === 'import' ? (
           <ImportWorkbench
@@ -95,6 +107,12 @@ function OperationsConsole() {
         ) : activeSection === 'exports' ? (
           <ExportsPushCenter
             onNavigateEnrichment={() => setActiveSection('enrichment')}
+            onToast={showToast}
+          />
+        ) : activeSection === 'labels' ? (
+          <LabelStudio
+            initialQueuedItems={labelStudioSeedItems}
+            onClearInitialQueue={handleClearLabelStudioSeed}
             onToast={showToast}
           />
         ) : (

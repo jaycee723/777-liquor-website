@@ -63,7 +63,11 @@ function readCloverProxyBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env
       ? import.meta.env.VITE_API_BASE_URL
       : undefined;
-  return (raw || '').replace(/\/+$/, '');
+  const cleaned = (raw || '').replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && cleaned && cleaned === window.location.origin) {
+    return '';
+  }
+  return cleaned;
 }
 
 export function buildCloverResourcePath(
@@ -116,10 +120,13 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
   async function requestBridge<T>(
     method: 'GET' | 'POST',
     apiPath: string,
-    body?: unknown
+    body?: unknown,
+    customTimeoutMs?: number
   ): Promise<T> {
+    const effectiveTimeout = customTimeoutMs ?? timeoutMs;
     const controller = new AbortController();
-    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const timer =
+      effectiveTimeout > 0 ? setTimeout(() => controller.abort(), effectiveTimeout) : null;
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -293,7 +300,13 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
     async pullInventory(): Promise<CloverSyncInventoryResponse> {
       return runTrackedOperation(
         'syncing',
-        () => requestBridge<CloverSyncInventoryResponse>('POST', '/api/clover/sync-inventory'),
+        () =>
+          requestBridge<CloverSyncInventoryResponse>(
+            'POST',
+            '/api/clover/sync-inventory',
+            undefined,
+            60_000
+          ),
         (res) => ({
           state: 'synced',
           configured: true,
@@ -311,11 +324,16 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
       return runTrackedOperation(
         'syncing',
         () =>
-          requestBridge<CloverPushResponse>('POST', '/api/clover/push-items', {
-            items,
-            syncStock: Boolean(pushOptions?.syncStock),
-            createIfDraft: Boolean(pushOptions?.createIfDraft),
-          }),
+          requestBridge<CloverPushResponse>(
+            'POST',
+            '/api/clover/push-items',
+            {
+              items,
+              syncStock: Boolean(pushOptions?.syncStock),
+              createIfDraft: Boolean(pushOptions?.createIfDraft),
+            },
+            60_000
+          ),
         (res) => ({
           state: res.failedCount > 0 && res.updatedCount === 0 ? 'error' : 'synced',
           configured: true,
@@ -348,7 +366,13 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
     async syncSales(days = 30): Promise<CloverSyncSalesResponse> {
       return runTrackedOperation(
         'syncing',
-        () => requestBridge<CloverSyncSalesResponse>('POST', '/api/clover/sync-sales', { days }),
+        () =>
+          requestBridge<CloverSyncSalesResponse>(
+            'POST',
+            '/api/clover/sync-sales',
+            { days },
+            60_000
+          ),
         (res) => ({
           state: 'synced',
           configured: true,

@@ -28,6 +28,7 @@ import {
   EnrichMarketReference,
   EnrichProposal,
   EnrichSourceStatus,
+  EnrichmentConnectorsStatus,
   ItemFlag,
 } from '../types/inventory';
 import { apiClient, EnrichActionOptions } from '../services/apiClient';
@@ -135,17 +136,21 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
   const [decisions, setDecisions] = useState<Record<string, ProposalDecision>>({});
   const [sourcesChecked, setSourcesChecked] = useState<EnrichSourceStatus[]>([]);
   const [citations, setCitations] = useState<EnrichCitation[]>([]);
+  const [searchQueries, setSearchQueries] = useState<string[]>([]);
   const [marketReferences, setMarketReferences] = useState<EnrichMarketReference[]>([]);
   const [lookupNotice, setLookupNotice] = useState<string | null>(null);
   const [lastClearedFlags, setLastClearedFlags] = useState<ItemFlag[]>([]);
   const [clearReviewOnSave, setClearReviewOnSave] = useState(true);
   const [hasSearchedItem, setHasSearchedItem] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [connectorsStatus, setConnectorsStatus] = useState<EnrichmentConnectorsStatus | null>(null);
 
-  // Optional refinement controls for messy Clover names or custom brand URLs
+  // Optional refinement controls for messy Clover names, custom brand URLs, or verified product photo URLs
   const [showRefine, setShowRefine] = useState(false);
   const [customQuery, setCustomQuery] = useState('');
   const [brandWebsite, setBrandWebsite] = useState('');
+  const [manualImageUrl, setManualImageUrl] = useState('');
+  const [verifyingImageUrl, setVerifyingImageUrl] = useState(false);
   const [upcScannerOpen, setUpcScannerOpen] = useState(false);
 
   const resetItemLookupState = useCallback(() => {
@@ -153,6 +158,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
     setDecisions({});
     setSourcesChecked([]);
     setCitations([]);
+    setSearchQueries([]);
     setMarketReferences([]);
     setLookupNotice(null);
     setJobProgressLabel(null);
@@ -161,6 +167,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
     setHasSearchedItem(false);
     setCustomQuery('');
     setBrandWebsite('');
+    setManualImageUrl('');
   }, []);
 
   const loadCatalog = useCallback(async () => {
@@ -177,6 +184,12 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
 
   useEffect(() => {
     void loadCatalog();
+    void apiClient
+      .getEnrichmentConnectorsStatus()
+      .then((status) => setConnectorsStatus(status))
+      .catch(() => {
+        // Non-blocking: lookup buttons still invoke endpoints directly
+      });
   }, [loadCatalog]);
 
   const summary = useMemo(() => {
@@ -332,6 +345,12 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         });
       }
 
+      if (response.searchQueries?.length) {
+        setSearchQueries((prev) =>
+          Array.from(new Set([...prev, ...(response.searchQueries ?? [])])).slice(0, 6)
+        );
+      }
+
       if (response.marketReferences?.length) {
         setMarketReferences((prev) => {
           const next = [...prev];
@@ -382,6 +401,38 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
       void runLookup('auto_all', ['upc_lookup', 'logo', 'image'], result.item);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not update item UPC.');
+    }
+  };
+
+  const handleVerifyManualImageUrl = async () => {
+    if (!activeItem) return;
+    const trimmed = manualImageUrl.trim();
+    if (!trimmed) return;
+    setVerifyingImageUrl(true);
+    try {
+      const verified = await apiClient.verifyExternalImageUrl(trimmed);
+      setProposals((prev) => {
+        const filtered = prev.filter((p) => p.field !== 'image_url');
+        return [
+          ...filtered,
+          {
+            field: 'image_url',
+            currentValue: activeItem.image_url,
+            proposedValue: verified.proxiedUrl,
+            source: 'Verified Pasted Image URL',
+            sourceUrl: verified.originalUrl,
+            confidence: 'high',
+          },
+        ];
+      });
+      setDecisions((prev) => ({ ...prev, image_url: 'accepted' }));
+      setHasSearchedItem(true);
+      setManualImageUrl('');
+      onToast('success', 'Verified image URL — ready to save below.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not verify that image URL.');
+    } finally {
+      setVerifyingImageUrl(false);
     }
   };
 
@@ -486,7 +537,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         {
           key: 'logo',
           title: 'Fetch Brand Logo',
-          subtitle: 'Official brand mark',
+          subtitle: 'Google + brand icon',
           needsData: !activeItem.logo_url,
           statusText: activeItem.logo_url ? 'Logo set' : 'Missing',
           icon: Award,
@@ -494,7 +545,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         {
           key: 'image',
           title: 'Fetch Product Photo',
-          subtitle: 'Open Food Facts & Wikimedia',
+          subtitle: 'Google + Open Food Facts',
           needsData: !activeItem.image_url,
           statusText: activeItem.image_url ? 'Photo set' : 'Missing',
           icon: ImageIcon,
@@ -502,7 +553,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         {
           key: 'upc_lookup',
           title: 'Lookup UPC',
-          subtitle: 'UPC product databases',
+          subtitle: 'Open Food Facts & UPCitemdb',
           needsData: !activeItem.upc,
           statusText: activeItem.upc ? `UPC ${activeItem.upc}` : 'No UPC',
           icon: Barcode,
@@ -515,7 +566,7 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         {
           key: 'vendor_cost',
           title: 'Search Price & Vendor',
-          subtitle: 'Distributors & retail benchmarks',
+          subtitle: 'Google · HI vendors & retail',
           needsData: activeItem.cost === null || !activeItem.vendor,
           statusText:
             activeItem.cost === null
@@ -527,8 +578,8 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
         },
         {
           key: 'gemini_context',
-          title: 'Analyze AI Context',
-          subtitle: 'Pack config, HI-5 & Title Case',
+          title: 'Google Product Specs',
+          subtitle: 'Google · Pack, HI-5 & Title Case',
           needsData:
             activeItem.sell_pack_qty === null ||
             activeItem.packs_per_case === null ||
@@ -766,10 +817,10 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
                       )}
                       <span>
                         {lookupBusy && activeLookupKey === 'auto_all'
-                          ? jobProgressLabel || 'Searching Online...'
+                          ? jobProgressLabel || 'Searching Google & Web...'
                           : activeGaps.length > 0
-                            ? `Auto-Enrich Missing (${activeGaps.length})`
-                            : 'Run Full Online Check'}
+                            ? `Search Google & Enrich (${activeGaps.length})`
+                            : 'Search Google & Verify All'}
                       </span>
                     </button>
 
@@ -809,39 +860,115 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
                     </button>
                   </div>
 
-                  {showRefine && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-md bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-                      <div>
-                        <label
-                          htmlFor="enrich-custom-query"
-                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  {/* Live Connector Readiness Strip */}
+                  {connectorsStatus && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          Active Connectors:
+                        </span>
+                        {connectorsStatus.connectors.slice(0, 4).map((conn) => (
+                          <span key={conn.id} className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                conn.status === 'connected' || conn.status === 'ready'
+                                  ? 'bg-emerald-500'
+                                  : 'bg-amber-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>{conn.label}</span>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <a
+                          href={`https://www.google.com/search?q=${encodeURIComponent(
+                            `${customQuery.trim() || activeItem.normalized_name} ${activeItem.upc || ''}`.trim()
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-blue-700 dark:text-blue-400 hover:underline"
                         >
-                          Custom search query or UPC (optional)
-                        </label>
-                        <input
-                          id="enrich-custom-query"
-                          type="text"
-                          value={customQuery}
-                          onChange={(e) => setCustomQuery(e.target.value)}
-                          placeholder={activeItem.normalized_name}
-                          className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
+                          <span>Google Web</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                        <a
+                          href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                            `${customQuery.trim() || activeItem.normalized_name} bottle OR can`.trim()
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                        >
+                          <span>Google Images</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+
+                  {showRefine && (
+                    <div className="space-y-2.5 p-3 rounded-md bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label
+                            htmlFor="enrich-custom-query"
+                            className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                          >
+                            Custom Google search query or UPC (optional)
+                          </label>
+                          <input
+                            id="enrich-custom-query"
+                            type="text"
+                            value={customQuery}
+                            onChange={(e) => setCustomQuery(e.target.value)}
+                            placeholder={activeItem.normalized_name}
+                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="enrich-brand-website"
+                            className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                          >
+                            Brand website for logo (optional)
+                          </label>
+                          <input
+                            id="enrich-brand-website"
+                            type="text"
+                            value={brandWebsite}
+                            onChange={(e) => setBrandWebsite(e.target.value)}
+                            placeholder="e.g. konabrewingco.com"
+                            className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
                       </div>
                       <div>
                         <label
-                          htmlFor="enrich-brand-website"
+                          htmlFor="enrich-manual-image-url"
                           className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
                         >
-                          Brand website for logo (optional)
+                          Paste a product photo HTTPS URL from Google Images to verify &amp; attach
                         </label>
-                        <input
-                          id="enrich-brand-website"
-                          type="text"
-                          value={brandWebsite}
-                          onChange={(e) => setBrandWebsite(e.target.value)}
-                          placeholder="e.g. konabrewingco.com"
-                          className="w-full h-9 px-2.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="enrich-manual-image-url"
+                            type="url"
+                            value={manualImageUrl}
+                            onChange={(e) => setManualImageUrl(e.target.value)}
+                            placeholder="https://..."
+                            className="flex-1 h-9 px-2.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                          <button
+                            type="button"
+                            disabled={verifyingImageUrl || !manualImageUrl.trim()}
+                            onClick={() => void handleVerifyManualImageUrl()}
+                            className="h-9 px-3 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                          >
+                            {verifyingImageUrl ? 'Verifying...' : 'Verify Photo'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -963,7 +1090,11 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
                             {src.status === 'matched'
                               ? 'Match'
                               : src.status === 'unavailable'
-                                ? 'Needs API key'
+                                ? /quota|rate limit|429/i.test(src.detail)
+                                  ? 'Quota limit'
+                                  : /not configured|api key/i.test(src.detail)
+                                    ? 'Needs API key'
+                                    : 'Unavailable'
                                 : src.status === 'error'
                                   ? 'Error'
                                   : 'No match'}
@@ -1015,10 +1146,26 @@ export function EnrichmentQueue({ onToast }: EnrichmentQueueProps) {
                     </div>
                   )}
 
+                  {searchQueries.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        Google searches run:
+                      </span>
+                      {searchQueries.slice(0, 3).map((q) => (
+                        <span
+                          key={q}
+                          className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+                        >
+                          &ldquo;{q}&rdquo;
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {citations.length > 0 && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="font-medium text-slate-600 dark:text-slate-300">Web sources:</span>
-                      {citations.slice(0, 4).map((cit) => (
+                      {citations.slice(0, 5).map((cit) => (
                         <a
                           key={cit.url}
                           href={cit.url}

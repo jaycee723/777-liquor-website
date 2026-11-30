@@ -299,8 +299,23 @@ export interface EnrichResponse {
   updates?: EnrichContractUpdate[];
   sourcesChecked?: EnrichSourceStatus[];
   citations?: EnrichCitation[];
+  searchQueries?: string[];
   marketReferences?: EnrichMarketReference[];
   notice?: string;
+}
+
+export interface EnrichmentConnectorItem {
+  id: 'google_search' | 'open_food_facts' | 'upcitemdb' | 'brand_media' | 'image_proxy';
+  label: string;
+  status: 'connected' | 'ready' | 'needs_key';
+  detail: string;
+}
+
+export interface EnrichmentConnectorsStatus {
+  onlineEnrichmentReady: boolean;
+  googleSearchEnabled: boolean;
+  googleSearchModel: string;
+  connectors: EnrichmentConnectorItem[];
 }
 
 export interface EnrichmentApplyResult {
@@ -434,13 +449,78 @@ export interface CoolerDoorPushResponse {
   };
 }
 
-export type AveryPresetId = '5160' | '5161' | '5163' | '5164' | '5167';
+export type AveryPresetId = '5160' | '8160' | '5161' | '5163' | '5164' | '5167';
+
+export type LabelElementType =
+  | 'name'
+  | 'price'
+  | 'size'
+  | 'brand'
+  | 'logo'
+  | 'barcode'
+  | 'hi5';
+
+export type LabelFontFamily = 'sans' | 'display' | 'serif' | 'mono';
+
+export type LabelTextAlign = 'left' | 'center' | 'right';
+
+export interface LabelTemplateElement {
+  id: string;
+  type: LabelElementType;
+  label: string;
+  visible: boolean;
+  /** Position & dimensions as percentages (0-100) of the Avery label cell */
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+  fontFamily: LabelFontFamily;
+  fontSizePt: number;
+  fontWeight: 400 | 600 | 700 | 800;
+  color: string;
+  align: LabelTextAlign;
+}
 
 export interface LabelTemplate {
   id: string;
   name: string;
   preset: AveryPresetId;
+  elements: LabelTemplateElement[];
+  isStarter?: boolean;
   updated_at: string;
+}
+
+export interface CreateLabelTemplatePayload {
+  name: string;
+  preset: AveryPresetId;
+  elements: LabelTemplateElement[];
+}
+
+export interface UpdateLabelTemplatePayload {
+  name?: string;
+  preset?: AveryPresetId;
+  elements?: LabelTemplateElement[];
+}
+
+export interface LabelQueueEntry {
+  item: CanonicalItem;
+  copies: number;
+}
+
+export interface RenderLabelsRequest {
+  templateId: string;
+  preset: AveryPresetId;
+  startOffset: number;
+  showBordersOnPrint: boolean;
+  items: Array<{ clover_id: string; copies: number }>;
+  elements: LabelTemplateElement[];
+}
+
+export interface RenderLabelsResponse {
+  html: string;
+  totalLabels: number;
+  totalPages: number;
+  preset: AveryPresetId;
 }
 
 export interface CloverStatusResponse {

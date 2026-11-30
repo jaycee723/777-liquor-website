@@ -11,12 +11,14 @@ import {
   CloverSyncInventoryResponse,
   CloverSyncSalesResponse,
   CoolerDoorPushResponse,
+  CreateLabelTemplatePayload,
   EnrichJobQueuedResponse,
   EnrichJobStatusResponse,
   EnrichLookupType,
   EnrichRequest,
   EnrichResponse,
   EnrichmentApplyResult,
+  EnrichmentConnectorsStatus,
   ImportRequest,
   ImportResponse,
   InvoiceOcrResponse,
@@ -28,8 +30,11 @@ import {
   PricingApplyResponse,
   PricingSuggestionsResponse,
   ProductSuggestion,
+  RenderLabelsRequest,
+  RenderLabelsResponse,
   ServerHealthResponse,
   ToastExportResponse,
+  UpdateLabelTemplatePayload,
 } from '../types/inventory';
 import { mockEngine } from '../api/mockEngine';
 import {
@@ -155,6 +160,11 @@ type MockRepository = Pick<
       | 'previewCoolerDoorCatalog'
       | 'pushCoolerDoor'
       | 'getLastCoolerDoorPush'
+      | 'getLabelTemplates'
+      | 'createLabelTemplate'
+      | 'updateLabelTemplate'
+      | 'deleteLabelTemplate'
+      | 'renderLabelsSheet'
     >
   >;
 
@@ -465,6 +475,44 @@ export function createApiClient(options: CreateApiClientOptions = {}) {
         throw new ApiError('Health check failed.', { status: res.status });
       }
       return (await res.json()) as ServerHealthResponse;
+    },
+
+    async getEnrichmentConnectorsStatus(): Promise<EnrichmentConnectorsStatus> {
+      const targetUrl = config.useMockApi ? '/api/enrich/status' : buildUrl('/api/enrich/status');
+      const res = await fetchImpl(targetUrl, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        throw new ApiError('Unable to check enrichment connectors.', { status: res.status });
+      }
+      return (await res.json()) as EnrichmentConnectorsStatus;
+    },
+
+    async verifyExternalImageUrl(
+      url: string
+    ): Promise<{ ok: true; originalUrl: string; proxiedUrl: string }> {
+      const targetUrl = config.useMockApi
+        ? '/api/enrich/verify-url'
+        : buildUrl('/api/enrich/verify-url');
+      const res = await fetchImpl(targetUrl, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      if (!res.ok) {
+        let message = `Could not verify image URL (${res.status})`;
+        try {
+          const errBody = (await res.json()) as { message?: string; error?: string };
+          message = errBody.message || errBody.error || message;
+        } catch {
+          // keep fallback
+        }
+        throw new ApiError(message, { status: res.status });
+      }
+      return (await res.json()) as { ok: true; originalUrl: string; proxiedUrl: string };
     },
 
     // Phase 3: Contract-Aligned Enrichment Endpoints (POST /api/enrich + GET /api/enrich/:job_id + live Express routes)
@@ -968,14 +1016,70 @@ export function createApiClient(options: CreateApiClientOptions = {}) {
       return upsertFirestoreInventoryItems(items);
     },
 
+    // Phase 5: Label Studio Templates CRUD & Print Render
     async getLabelTemplates(): Promise<LabelTemplate[]> {
       if (config.useMockApi) {
-        throw new ApiError('Mock label templates are scheduled for Phase 5.', {
-          status: 501,
-          code: 'NOT_IMPLEMENTED',
-        });
+        if (!mockRepo.getLabelTemplates) {
+          throw new ApiError('Mock label templates handler is unavailable.', { status: 501 });
+        }
+        return mockRepo.getLabelTemplates();
       }
       return request<LabelTemplate[]>('/api/label-templates');
+    },
+
+    async createLabelTemplate(payload: CreateLabelTemplatePayload): Promise<LabelTemplate> {
+      if (config.useMockApi) {
+        if (!mockRepo.createLabelTemplate) {
+          throw new ApiError('Mock create label template handler is unavailable.', { status: 501 });
+        }
+        return mockRepo.createLabelTemplate(payload);
+      }
+      return request<LabelTemplate>('/api/label-templates', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    async updateLabelTemplate(
+      id: string,
+      payload: UpdateLabelTemplatePayload
+    ): Promise<LabelTemplate> {
+      if (config.useMockApi) {
+        if (!mockRepo.updateLabelTemplate) {
+          throw new ApiError('Mock update label template handler is unavailable.', { status: 501 });
+        }
+        return mockRepo.updateLabelTemplate(id, payload);
+      }
+      return request<LabelTemplate>(`/api/label-templates/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    async deleteLabelTemplate(id: string): Promise<{ deleted: true; id: string }> {
+      if (config.useMockApi) {
+        if (!mockRepo.deleteLabelTemplate) {
+          throw new ApiError('Mock delete label template handler is unavailable.', { status: 501 });
+        }
+        return mockRepo.deleteLabelTemplate(id);
+      }
+      return request<{ deleted: true; id: string }>(
+        `/api/label-templates/${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      );
+    },
+
+    async renderLabelsSheet(payload: RenderLabelsRequest): Promise<RenderLabelsResponse> {
+      if (config.useMockApi) {
+        if (!mockRepo.renderLabelsSheet) {
+          throw new ApiError('Mock label render handler is unavailable.', { status: 501 });
+        }
+        return mockRepo.renderLabelsSheet(payload);
+      }
+      return request<RenderLabelsResponse>('/api/labels/render', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
     },
 
     async resetDemoData(): Promise<void> {

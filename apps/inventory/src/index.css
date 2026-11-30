@@ -30,3 +30,46 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* True-size US Letter print mode for Avery shelf label sheets */
+.avery-print-only-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: letter;
+    margin: 0;
+  }
+
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-shelf-labels #root > *:not(.avery-print-only-root),
+  body.printing-shelf-labels .no-print-shelf-modal {
+    display: none !important;
+  }
+
+  body.printing-shelf-labels .avery-print-only-root {
+    display: block !important;
+    position: static !important;
+  }
+
+  .avery-print-sheet {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .avery-print-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+}
+
