@@ -1,6 +1,7 @@
 {
   "sourceFile": "cooler-door-inventory.xlsx",
-  "generatedAt": "November 28, 2026",
+  "sourceHash": "84d42c5aec527a5a",
+  "generatedAt": "November 30, 2026",
   "itemCount": 43,
   "items": [
     {
@@ -118,7 +119,7 @@
       "category": "Beer",
       "size": "4pk 14.9oz",
       "price": 11.99,
-      "logo": "/images/brands/guinness.webp",
+      "logo": "/images/brands/guinness.png",
       "abv": "4.2% ABV",
       "origin": "Dublin, Ireland",
       "description": "Velvety Irish dry stout featuring a nitrogen widget for a creamy cascading head, roasted barley notes, and hints of coffee and cocoa."
@@ -334,7 +335,7 @@
       "category": "RTD",
       "size": "4pk 12oz",
       "price": 13.49,
-      "logo": "/images/brands/196-suntory.webp",
+      "logo": "/images/brands/suntory.svg",
       "abv": "5.5% ABV",
       "origin": "Japan",
       "description": "Japanese freeze-crush vodka seltzer infused with whole lemons flash-frozen at -196°C for bright, authentic citrus flavor."
@@ -382,7 +383,7 @@
       "category": "RTD",
       "size": "12pk 12oz",
       "price": 20.99,
-      "logo": "/images/brands/white-claw.webp",
+      "logo": "/images/brands/white-claw.png",
       "abv": "5.0% ABV",
       "origin": "United States",
       "description": "Pure sparkling water spiked with crisp fruit flavors—Black Cherry, Mango, Natural Lime, and Ruby Grapefruit at 100 calories each."
