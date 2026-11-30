@@ -1,1 +1,0 @@
-Write-access check by Muse, 2026-11-30. Safe to delete.
