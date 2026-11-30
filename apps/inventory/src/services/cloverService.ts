@@ -3,10 +3,14 @@ import {
   CanonicalItem,
   CloverCategorySummary,
   CloverMerchantOverview,
+  CloverPopulateDatabaseResult,
+  CloverPullOptions,
+  CloverPushFieldOptions,
   CloverPushItemResult,
   CloverPushResponse,
   CloverStatusResponse,
   CloverSyncInventoryResponse,
+  CloverSyncPreferences,
   CloverSyncSalesResponse,
 } from '../types/inventory';
 import { ApiError } from './apiError';
@@ -38,6 +42,100 @@ export interface CreateCloverServiceOptions {
 }
 
 export type CloverQueryParams = Record<string, string | number | boolean | undefined | null>;
+
+const CLOVER_PREFS_STORAGE_KEY = '777_clover_sync_preferences_v1';
+const CLOVER_LAST_POPULATE_KEY = '777_clover_last_populate_v1';
+
+export const DEFAULT_CLOVER_SYNC_PREFERENCES: CloverSyncPreferences = {
+  syncMode: 'merge_preserve',
+  autoPopulateDatabase: true,
+  overwritePrice: true,
+  overwriteStock: true,
+  overwriteCost: false,
+  preserveEnrichments: true,
+  autoRefreshMinutes: 0,
+  pullOptions: {
+    includeHidden: false,
+    skipZeroPrice: false,
+    inStockOnly: false,
+    categoryNames: [],
+    applyNormalization: true,
+    autoClassifyHi5: true,
+  },
+  pushOptions: {
+    pushName: true,
+    pushPrice: true,
+    pushCost: true,
+    pushUpc: true,
+    syncStock: false,
+    createIfDraft: false,
+  },
+};
+
+export function loadCloverSyncPreferences(): CloverSyncPreferences {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(CLOVER_PREFS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<CloverSyncPreferences>;
+        return {
+          ...DEFAULT_CLOVER_SYNC_PREFERENCES,
+          ...parsed,
+          pullOptions: {
+            ...DEFAULT_CLOVER_SYNC_PREFERENCES.pullOptions,
+            ...(parsed.pullOptions ?? {}),
+            categoryNames: Array.isArray(parsed.pullOptions?.categoryNames)
+              ? parsed.pullOptions.categoryNames
+              : [],
+          },
+          pushOptions: {
+            ...DEFAULT_CLOVER_SYNC_PREFERENCES.pushOptions,
+            ...(parsed.pushOptions ?? {}),
+          },
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    ...DEFAULT_CLOVER_SYNC_PREFERENCES,
+    pullOptions: { ...DEFAULT_CLOVER_SYNC_PREFERENCES.pullOptions, categoryNames: [] },
+    pushOptions: { ...DEFAULT_CLOVER_SYNC_PREFERENCES.pushOptions },
+  };
+}
+
+export function saveCloverSyncPreferences(prefs: CloverSyncPreferences): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CLOVER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLastCloverPopulateMeta(): CloverPopulateDatabaseResult | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(CLOVER_LAST_POPULATE_KEY);
+      if (raw) return JSON.parse(raw) as CloverPopulateDatabaseResult;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveLastCloverPopulateMeta(meta: CloverPopulateDatabaseResult): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CLOVER_LAST_POPULATE_KEY, JSON.stringify(meta));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const INITIAL_SYNC_STATUS: CloverSyncStatusSnapshot = {
   state: 'idle',
@@ -297,14 +395,16 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
     },
 
     /** POST pull live inventory from Clover v3 and apply store normalization + HI-5 rules. */
-    async pullInventory(): Promise<CloverSyncInventoryResponse> {
+    async pullInventory(
+      pullOptions?: Partial<CloverPullOptions>
+    ): Promise<CloverSyncInventoryResponse> {
       return runTrackedOperation(
         'syncing',
         () =>
           requestBridge<CloverSyncInventoryResponse>(
             'POST',
             '/api/clover/sync-inventory',
-            undefined,
+            pullOptions ? { options: pullOptions } : {},
             60_000
           ),
         (res) => ({
@@ -319,7 +419,7 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
     /** POST normalized item updates (and optional stock/draft creates) to Clover v3. */
     async pushItems(
       items: CanonicalItem[],
-      pushOptions?: { syncStock?: boolean; createIfDraft?: boolean }
+      pushOptions?: Partial<CloverPushFieldOptions>
     ): Promise<CloverPushResponse> {
       return runTrackedOperation(
         'syncing',
@@ -329,6 +429,10 @@ export function createCloverService(options: CreateCloverServiceOptions = {}) {
             '/api/clover/push-items',
             {
               items,
+              pushName: pushOptions?.pushName ?? true,
+              pushPrice: pushOptions?.pushPrice ?? true,
+              pushCost: pushOptions?.pushCost ?? true,
+              pushUpc: pushOptions?.pushUpc ?? true,
               syncStock: Boolean(pushOptions?.syncStock),
               createIfDraft: Boolean(pushOptions?.createIfDraft),
             },

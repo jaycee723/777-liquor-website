@@ -3,6 +3,9 @@ import {
   AuthUser,
   BulkPatchPayload,
   CanonicalItem,
+  CatalogNormalizationResult,
+  CloverPopulateDatabaseResult,
+  CloverSyncPreferences,
   CoolerDoorPushResponse,
   CreateLabelTemplatePayload,
   EnrichProposal,
@@ -28,6 +31,7 @@ import {
 import {
   calculateMarginPercent,
   filterAndSortItems,
+  normalizeCanonicalItem,
   normalizeItemName,
   recomputeItemFlags,
 } from '../utils/inventoryRules';
@@ -469,6 +473,202 @@ export const mockEngine = {
     saveItems(nextItems);
     rotatePreviewToken();
     return { updatedCount };
+  },
+
+  async populateFromClover(
+    pulledItems: CanonicalItem[],
+    prefs: CloverSyncPreferences,
+    filteredOutCount = 0
+  ): Promise<CloverPopulateDatabaseResult> {
+    await simulateLatency(90);
+    const existing = loadItems();
+    const byId = new Map(existing.map((item) => [item.clover_id, item]));
+    const byUpc = new Map(
+      existing
+        .filter((item) => item.upc && item.upc.trim().length > 0)
+        .map((item) => [item.upc.trim(), item])
+    );
+
+    let importedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let removedSeedCount = 0;
+    let nextItems: CanonicalItem[] = [];
+
+    const mergeExistingIntoPulled = (
+      pulled: CanonicalItem,
+      prev: CanonicalItem | undefined
+    ): CanonicalItem => {
+      if (!prev) {
+        const clean = { ...pulled };
+        clean.flags = recomputeItemFlags(clean, { preserveReview: clean.flags.includes('REVIEW') });
+        return clean;
+      }
+
+      const preserve = prefs.preserveEnrichments;
+      const merged: CanonicalItem = {
+        ...prev,
+        clover_id: pulled.clover_id || prev.clover_id,
+        name: pulled.name || prev.name,
+        normalized_name: pulled.normalized_name || prev.normalized_name,
+        brand: preserve && prev.brand ? prev.brand : pulled.brand || prev.brand,
+        category:
+          pulled.category && pulled.category !== 'Uncategorized'
+            ? pulled.category
+            : prev.category,
+        subcategory:
+          pulled.subcategory && pulled.subcategory !== 'General'
+            ? pulled.subcategory
+            : prev.subcategory,
+        upc: pulled.upc || prev.upc,
+        price: prefs.overwritePrice ? pulled.price : prev.price > 0 ? prev.price : pulled.price,
+        quantity: prefs.overwriteStock ? pulled.quantity : prev.quantity,
+        cost: prefs.overwriteCost
+          ? pulled.cost
+          : pulled.cost !== null
+            ? pulled.cost
+            : prev.cost,
+        cost_source: prefs.overwriteCost
+          ? pulled.cost_source
+          : pulled.cost !== null
+            ? pulled.cost_source
+            : prev.cost_source,
+        vendor: preserve ? (prev.vendor ?? pulled.vendor) : (pulled.vendor ?? prev.vendor),
+        unit_size: pulled.unit_size || prev.unit_size,
+        sell_pack_qty: preserve
+          ? (prev.sell_pack_qty ?? pulled.sell_pack_qty)
+          : (pulled.sell_pack_qty ?? prev.sell_pack_qty),
+        packs_per_case: preserve
+          ? (prev.packs_per_case ?? pulled.packs_per_case)
+          : (pulled.packs_per_case ?? prev.packs_per_case),
+        hi5_eligible: prefs.pullOptions.autoClassifyHi5 ? pulled.hi5_eligible : prev.hi5_eligible,
+        logo_url: preserve ? (prev.logo_url ?? pulled.logo_url) : (pulled.logo_url ?? prev.logo_url),
+        image_url: preserve
+          ? (prev.image_url ?? pulled.image_url)
+          : (pulled.image_url ?? prev.image_url),
+        suggested_price: prev.suggested_price,
+        flags: prev.flags,
+      };
+
+      merged.flags = recomputeItemFlags(merged, {
+        preserveReview: prev.flags.includes('REVIEW') || pulled.flags.includes('REVIEW'),
+      });
+      return merged;
+    };
+
+    if (prefs.syncMode === 'replace_catalog') {
+      const pulledIdSet = new Set(pulledItems.map((i) => i.clover_id));
+      removedSeedCount = existing.filter((i) => !pulledIdSet.has(i.clover_id)).length;
+      nextItems = pulledItems.map((pulled) => {
+        const prev = byId.get(pulled.clover_id) ?? (pulled.upc ? byUpc.get(pulled.upc.trim()) : undefined);
+        if (prev) updatedCount += 1;
+        else importedCount += 1;
+        return mergeExistingIntoPulled(pulled, prev);
+      });
+    } else if (prefs.syncMode === 'new_only') {
+      nextItems = [...existing];
+      const seenIds = new Set(existing.map((i) => i.clover_id));
+      for (const pulled of pulledItems) {
+        const matched =
+          seenIds.has(pulled.clover_id) ||
+          (pulled.upc && pulled.upc.trim().length > 0 && byUpc.has(pulled.upc.trim()));
+        if (matched) {
+          skippedCount += 1;
+          continue;
+        }
+        const created = mergeExistingIntoPulled(pulled, undefined);
+        nextItems.push(created);
+        seenIds.add(created.clover_id);
+        importedCount += 1;
+      }
+    } else {
+      // merge_preserve
+      const working = [...existing];
+      const indexById = new Map(working.map((item, idx) => [item.clover_id, idx]));
+      const indexByUpc = new Map(
+        working
+          .map((item, idx) => [item.upc?.trim() || '', idx] as const)
+          .filter(([upc]) => upc.length > 0)
+      );
+
+      for (const pulled of pulledItems) {
+        let matchIdx = indexById.get(pulled.clover_id);
+        if (matchIdx === undefined && pulled.upc && pulled.upc.trim().length > 0) {
+          matchIdx = indexByUpc.get(pulled.upc.trim());
+        }
+        if (matchIdx !== undefined) {
+          working[matchIdx] = mergeExistingIntoPulled(pulled, working[matchIdx]);
+          updatedCount += 1;
+        } else {
+          const created = mergeExistingIntoPulled(pulled, undefined);
+          working.push(created);
+          indexById.set(created.clover_id, working.length - 1);
+          if (created.upc && created.upc.trim().length > 0) {
+            indexByUpc.set(created.upc.trim(), working.length - 1);
+          }
+          importedCount += 1;
+        }
+      }
+      nextItems = working;
+    }
+
+    saveItems(nextItems);
+    rotatePreviewToken();
+
+    return {
+      mode: prefs.syncMode,
+      totalPulled: pulledItems.length,
+      filteredOutCount,
+      importedCount,
+      updatedCount,
+      skippedCount,
+      removedSeedCount,
+      syncedAt: new Date().toISOString(),
+    };
+  },
+
+  async normalizeCatalog(ids?: string[]): Promise<CatalogNormalizationResult> {
+    await simulateLatency(90);
+    const allItems = loadItems();
+    const targetSet = ids && ids.length > 0 ? new Set(ids) : null;
+
+    let totalChecked = 0;
+    let updatedCount = 0;
+    let namesNormalized = 0;
+    let categoriesStandardized = 0;
+    let packConfigsUpdated = 0;
+    let hi5Updated = 0;
+    let upcsCleaned = 0;
+
+    const nextItems = allItems.map((item) => {
+      if (targetSet && !targetSet.has(item.clover_id)) return item;
+      totalChecked += 1;
+      const { item: normalized, changed, changes } = normalizeCanonicalItem(item);
+      if (changed) {
+        updatedCount += 1;
+        if (changes.name) namesNormalized += 1;
+        if (changes.category) categoriesStandardized += 1;
+        if (changes.pack) packConfigsUpdated += 1;
+        if (changes.hi5) hi5Updated += 1;
+        if (changes.upc) upcsCleaned += 1;
+      }
+      return normalized;
+    });
+
+    if (updatedCount > 0) {
+      saveItems(nextItems);
+      rotatePreviewToken();
+    }
+
+    return {
+      totalChecked,
+      updatedCount,
+      namesNormalized,
+      categoriesStandardized,
+      packConfigsUpdated,
+      hi5Updated,
+      upcsCleaned,
+    };
   },
 
   async importData(request: ImportRequest): Promise<ImportResponse> {
@@ -943,14 +1143,16 @@ export const mockEngine = {
     return buildFullInventoryCsvExport(loadItems());
   },
 
-  async previewCoolerDoorCatalog(): Promise<CoolerDoorPushResponse> {
+  async previewCoolerDoorCatalog(options?: {
+    cloverIds?: string[];
+  }): Promise<CoolerDoorPushResponse> {
     await simulateLatency(70);
-    return buildCoolerDoorCatalogPayload(loadItems());
+    return buildCoolerDoorCatalogPayload(loadItems(), new Date().toISOString(), options);
   },
 
-  async pushCoolerDoor(): Promise<CoolerDoorPushResponse> {
+  async pushCoolerDoor(options?: { cloverIds?: string[] }): Promise<CoolerDoorPushResponse> {
     await simulateLatency(180);
-    const payload = buildCoolerDoorCatalogPayload(loadItems(), new Date().toISOString());
+    const payload = buildCoolerDoorCatalogPayload(loadItems(), new Date().toISOString(), options);
     try {
       window.localStorage.setItem(COOLER_DOOR_STORAGE_KEY, JSON.stringify(payload));
     } catch {

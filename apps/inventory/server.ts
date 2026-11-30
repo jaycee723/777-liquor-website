@@ -32,6 +32,8 @@ import {
   getCloverRuntimeConfig,
   proxyCloverV3Request,
   pushItemsToClover,
+  sanitizeCloverPullOptions,
+  sanitizeCloverPushOptions,
   validateCloverV3ResourcePath,
 } from './server/cloverService.ts';
 import {
@@ -158,9 +160,10 @@ async function createApp() {
     }
   });
 
-  app.post('/api/clover/sync-inventory', async (_req: Request, res: Response) => {
+  app.post('/api/clover/sync-inventory', async (req: Request, res: Response) => {
+    const pullOptions = sanitizeCloverPullOptions(req.body?.options ?? req.body);
     try {
-      const result = await fetchCloverInventory();
+      const result = await fetchCloverInventory(pullOptions);
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch Clover inventory.';
@@ -196,10 +199,9 @@ async function createApp() {
       });
       return;
     }
-    const syncStock = Boolean(req.body?.syncStock);
-    const createIfDraft = Boolean(req.body?.createIfDraft);
+    const pushOptions = sanitizeCloverPushOptions(req.body?.options ?? req.body);
     try {
-      const result = await pushItemsToClover(rawItems, { syncStock, createIfDraft });
+      const result = await pushItemsToClover(rawItems, pushOptions);
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to push updates to Clover POS.';

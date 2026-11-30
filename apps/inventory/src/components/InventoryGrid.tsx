@@ -12,9 +12,18 @@ import {
   RotateCcw,
   ScanBarcode,
   Printer,
+  RefreshCw,
+  Wand2,
+  Wine,
+  UploadCloud,
+  AlertTriangle,
+  ExternalLink,
 } from 'lucide-react';
 import {
+  AlcoholFilter,
   CanonicalItem,
+  CloverPopulateDatabaseResult,
+  CoolerDoorPushResponse,
   Hi5Status,
   InventoryFacets,
   InventorySummaryCounts,
@@ -26,7 +35,8 @@ import {
   TriFilter,
 } from '../types/inventory';
 import { inventoryApi } from '../api/client';
-import { calculateMarginPercent } from '../utils/inventoryRules';
+import { loadLastCloverPopulateMeta } from '../services/cloverService';
+import { calculateMarginPercent, isAlcoholItem } from '../utils/inventoryRules';
 import { findItemByBarcode } from '../utils/barcodeScanner';
 import { BrandThumbnail } from './BrandThumbnail';
 import { InlineNumericCell } from './InlineEditCell';
@@ -38,6 +48,9 @@ interface InventoryGridProps {
   onOpenScanner?: () => void;
   scannedBarcode?: { code: string; nonce: number } | null;
   onSendToLabelStudio?: (items: CanonicalItem[]) => void;
+  onNavigateNeedsFix?: () => void;
+  onNavigateCoolerDoor?: () => void;
+  onNavigateCloverSync?: () => void;
 }
 
 const FLAG_META: Record<ItemFlag, { label: string; className: string }> = {
@@ -81,9 +94,13 @@ export function InventoryGrid({
   onOpenScanner,
   scannedBarcode,
   onSendToLabelStudio,
+  onNavigateNeedsFix,
+  onNavigateCoolerDoor,
+  onNavigateCloverSync,
 }: InventoryGridProps) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [alcoholFilter, setAlcoholFilter] = useState<AlcoholFilter>('all');
   const [category, setCategory] = useState('');
   const [vendor, setVendor] = useState('');
   const [brand, setBrand] = useState('');
@@ -109,10 +126,21 @@ export function InventoryGrid({
     flaggedCount: 0,
     hi5ConfirmCount: 0,
     missingLogoCount: 0,
+    alcoholCount: 0,
+    nonAlcoholCount: 0,
+    unverifiedCount: 0,
   });
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [normalizing, setNormalizing] = useState(false);
+  const [pushingCooler, setPushingCooler] = useState(false);
+  const [lastSyncMeta, setLastSyncMeta] = useState<CloverPopulateDatabaseResult | null>(() =>
+    loadLastCloverPopulateMeta()
+  );
+  const [lastCoolerPush, setLastCoolerPush] = useState<CoolerDoorPushResponse | null>(null);
+  const [coolerPreview, setCoolerPreview] = useState<CoolerDoorPushResponse | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeItem, setActiveItem] = useState<CanonicalItem | null>(null);
   const [bulkCategory, setBulkCategory] = useState('');
@@ -151,11 +179,29 @@ export function InventoryGrid({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  const loadCoolerMeta = useCallback(async () => {
+    try {
+      const [preview, previous] = await Promise.all([
+        inventoryApi.previewCoolerDoorCatalog(),
+        inventoryApi.getLastCoolerDoorPush(),
+      ]);
+      setCoolerPreview(preview);
+      setLastCoolerPush(previous);
+    } catch {
+      // keep existing cooler preview state
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCoolerMeta();
+  }, [loadCoolerMeta]);
+
   const fetchInventory = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     const params: ItemsQueryParams = {
       search: debouncedSearch,
+      alcoholFilter,
       category,
       vendor,
       brand,
@@ -179,7 +225,20 @@ export function InventoryGrid({
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, category, vendor, brand, hasCost, hasLogo, flag, sortField, sortDir, page, pageSize]);
+  }, [
+    debouncedSearch,
+    alcoholFilter,
+    category,
+    vendor,
+    brand,
+    hasCost,
+    hasLogo,
+    flag,
+    sortField,
+    sortDir,
+    page,
+    pageSize,
+  ]);
 
   useEffect(() => {
     void fetchInventory();
@@ -191,6 +250,7 @@ export function InventoryGrid({
     let cancelled = false;
     const code = scannedBarcode.code;
 
+    setAlcoholFilter('all');
     setCategory('');
     setVendor('');
     setBrand('');
@@ -226,6 +286,7 @@ export function InventoryGrid({
 
   const hasActiveFilters = Boolean(
     searchInput.trim() ||
+      alcoholFilter !== 'all' ||
       category ||
       vendor ||
       brand ||
@@ -237,6 +298,7 @@ export function InventoryGrid({
   const resetFilters = () => {
     setSearchInput('');
     setDebouncedSearch('');
+    setAlcoholFilter('all');
     setCategory('');
     setVendor('');
     setBrand('');
@@ -254,6 +316,81 @@ export function InventoryGrid({
       setSortDir('asc');
     }
     setPage(1);
+  };
+
+  const handleRefreshInventory = async () => {
+    setRefreshing(true);
+    try {
+      const cloverStatus = await inventoryApi.getCloverStatus().catch(() => null);
+      if (cloverStatus?.configured) {
+        const { populateResult } = await inventoryApi.pullAndPopulateFromClover();
+        setLastSyncMeta(populateResult);
+        await Promise.all([fetchInventory(), loadCoolerMeta()]);
+        onToast(
+          'success',
+          `Synced ${populateResult.totalPulled} Clover SKUs (${populateResult.importedCount} new, ${populateResult.updatedCount} updated).`
+        );
+      } else {
+        await Promise.all([fetchInventory(), loadCoolerMeta()]);
+        onToast('success', 'Inventory reloaded from local catalog.');
+      }
+    } catch (err) {
+      await fetchInventory();
+      onToast(
+        'error',
+        err instanceof Error
+          ? `Clover refresh failed (${err.message}). Showing local catalog.`
+          : 'Unable to refresh from Clover POS.'
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleNormalizeCatalog = async () => {
+    setNormalizing(true);
+    try {
+      const targetIds = selectedIds.size > 0 ? Array.from(selectedIds) : undefined;
+      const res = await inventoryApi.normalizeCatalog(targetIds);
+      await Promise.all([fetchInventory(), loadCoolerMeta()]);
+      onToast(
+        'success',
+        res.updatedCount > 0
+          ? `Normalized ${res.updatedCount} of ${res.totalChecked} items (${res.namesNormalized} names/sizes, ${res.categoriesStandardized} categories, ${res.packConfigsUpdated} packs, ${res.hi5Updated} HI-5).`
+          : `All ${res.totalChecked} checked items already match preset store normalization rules.`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Unable to normalize inventory data.');
+    } finally {
+      setNormalizing(false);
+    }
+  };
+
+  const handlePushCoolerDoor = async () => {
+    setPushingCooler(true);
+    try {
+      const selectedAlcoholIds =
+        selectedIds.size > 0
+          ? (await inventoryApi.getAllItemsForMatching())
+              .filter((item) => selectedIds.has(item.clover_id) && isAlcoholItem(item))
+              .map((item) => item.clover_id)
+          : undefined;
+      const result = await inventoryApi.pushCoolerDoor(
+        selectedAlcoholIds && selectedAlcoholIds.length > 0
+          ? { cloverIds: selectedAlcoholIds }
+          : undefined
+      );
+      setLastCoolerPush(result);
+      setCoolerPreview(result);
+      onToast(
+        'success',
+        `Published ${result.publishedCount} alcohol items to Cooler Door (${result.by_category.Beer} Beer · ${result.by_category.RTD} RTD · ${result.by_category.Spirits} Spirits · ${result.by_category.Wine} Wine).`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Unable to push to Cooler Door page.');
+    } finally {
+      setPushingCooler(false);
+    }
   };
 
   const renderSortIcon = (field: SortField) => {
@@ -488,9 +625,150 @@ export function InventoryGrid({
         </button>
       </div>
 
+      {/* Alcohol / Non-Alcoholic Segmented Tabs & Quick Navigation */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Inventory alcohol tabs" className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'All Items', count: summary.totalItems },
+              { id: 'alcohol', label: 'Alcohol Items', count: summary.alcoholCount },
+              { id: 'non_alcohol', label: 'Non-Alcoholic', count: summary.nonAlcoholCount },
+            ] as const
+          ).map((tab) => {
+            const active = alcoholFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`inventory-tab-${tab.id}`}
+                onClick={() => {
+                  setAlcoholFilter(tab.id);
+                  setPage(1);
+                }}
+                className={`h-9 px-3.5 inline-flex items-center gap-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {tab.id === 'alcohol' && <Wine className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                <span>{tab.label}</span>
+                <span
+                  className={`font-mono tabular-nums text-[11px] ${
+                    active
+                      ? 'text-slate-300 dark:text-slate-600'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {lastSyncMeta && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums hidden xl:inline">
+              Clover sync:{' '}
+              {new Date(lastSyncMeta.syncedAt).toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
+            </span>
+          )}
+          {onNavigateCloverSync && (
+            <button
+              type="button"
+              onClick={onNavigateCloverSync}
+              className="h-9 px-3 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Clover Rules
+            </button>
+          )}
+          {onNavigateNeedsFix && (
+            <button
+              type="button"
+              onClick={onNavigateNeedsFix}
+              data-testid="inventory-needs-fix-btn"
+              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Needs Fix</span>
+              <span className="font-mono tabular-nums">({summary.unverifiedCount})</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Cooler Door Publish Bar (shown inside Alcohol Items tab) */}
+      {alcoholFilter === 'alcohol' && (
+        <section
+          aria-label="Cooler Door website publish controls"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                Cooler Door Website Feed (777liquor.com)
+              </span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                {coolerPreview?.by_category.Beer ?? 0} Beer · {coolerPreview?.by_category.RTD ?? 0} RTD ·{' '}
+                {coolerPreview?.by_category.Spirits ?? 0} Spirits · {coolerPreview?.by_category.Wine ?? 0} Wine
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Publishes verified alcohol items only (non-alcoholic, grocery, and gift SKUs are automatically excluded).{' '}
+              {lastCoolerPush?.publishedAt
+                ? `Last pushed ${new Date(lastCoolerPush.publishedAt).toLocaleString('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}.`
+                : 'Not published yet in this session.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onNavigateCoolerDoor && (
+              <button
+                type="button"
+                onClick={onNavigateCoolerDoor}
+                className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Preview Feed</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pushingCooler || summary.alcoholCount === 0}
+              onClick={() => void handlePushCoolerDoor()}
+              data-testid="alcohol-push-cooler-door-btn"
+              className="h-9 px-4 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {pushingCooler
+                  ? 'Publishing…'
+                  : selectedIds.size > 0
+                    ? `Push Selected to Cooler Door`
+                    : `Push to Cooler Door (${summary.alcoholCount})`}
+              </span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Search & Filter Toolbar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
           <div className="relative flex-1 min-w-0">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -508,27 +786,80 @@ export function InventoryGrid({
             />
           </div>
 
-          {onOpenScanner && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenScanner}
-              className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={refreshing}
+              onClick={() => void handleRefreshInventory()}
+              data-testid="inventory-refresh-btn"
+              className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <ScanBarcode className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <span>Scan Barcode</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{refreshing ? 'Refreshing…' : 'Refresh Inventory'}</span>
             </button>
-          )}
 
-          {hasActiveFilters && (
             <button
               type="button"
-              onClick={resetFilters}
-              className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={normalizing}
+              onClick={() => void handleNormalizeCatalog()}
+              data-testid="inventory-normalize-btn"
+              className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Reset Filters</span>
+              <Wand2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+              <span>
+                {normalizing
+                  ? 'Normalizing…'
+                  : selectedIds.size > 0
+                    ? `Normalize Selected (${selectedIds.size})`
+                    : 'Normalize Data'}
+              </span>
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => handleSort('alcohol_group')}
+              data-testid="inventory-sort-alcohol-btn"
+              className={`h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                sortField === 'alcohol_group'
+                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+            >
+              {renderSortIcon('alcohol_group')}
+              <span>
+                {sortField === 'alcohol_group'
+                  ? sortDir === 'asc'
+                    ? 'Alcohol First'
+                    : 'Non-Alcohol First'
+                  : 'Sort: Alcohol / Non-Alcohol'}
+              </span>
+            </button>
+
+            {onOpenScanner && (
+              <button
+                type="button"
+                onClick={onOpenScanner}
+                className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ScanBarcode className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                <span>Scan Barcode</span>
+              </button>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="h-10 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset Filters</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

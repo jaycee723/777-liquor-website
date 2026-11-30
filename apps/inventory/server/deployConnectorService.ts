@@ -515,6 +515,7 @@ async function runGitCommand(
 
 const SYNC_EXCLUDED_NAMES = new Set([
   '.git',
+  '.github',
   '.aistudio',
   'bun.lock',
   'node_modules',

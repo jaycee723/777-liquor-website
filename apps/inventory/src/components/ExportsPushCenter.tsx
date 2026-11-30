@@ -20,6 +20,7 @@ import {
 import { BrandThumbnail } from './BrandThumbnail';
 
 interface ExportsPushCenterProps {
+  initialTab?: 'toast' | 'cooler_door';
   onNavigateEnrichment: () => void;
   onToast: (tone: 'success' | 'error', text: string) => void;
 }
@@ -68,10 +69,14 @@ function formatDateTime(iso: string | null | undefined): string {
 }
 
 export function ExportsPushCenter({
+  initialTab = 'toast',
   onNavigateEnrichment,
   onToast,
 }: ExportsPushCenterProps) {
-  const [activeTab, setActiveTab] = useState<ExportTab>('toast');
+  const [activeTab, setActiveTab] = useState<ExportTab>(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [items, setItems] = useState<CanonicalItem[]>([]);
   const [coolerPreview, setCoolerPreview] = useState<CoolerDoorPushResponse | null>(null);
   const [lastPush, setLastPush] = useState<CoolerDoorPushResponse | null>(null);

@@ -34,6 +34,7 @@ export type SortField =
   | 'normalized_name'
   | 'brand'
   | 'category'
+  | 'alcohol_group'
   | 'vendor'
   | 'price'
   | 'cost'
@@ -44,9 +45,12 @@ export type SortDirection = 'asc' | 'desc';
 
 export type TriFilter = 'all' | 'yes' | 'no';
 
+export type AlcoholFilter = 'all' | 'alcohol' | 'non_alcohol';
+
 export interface ItemsQueryParams {
   search?: string;
   category?: string;
+  alcoholFilter?: AlcoholFilter;
   vendor?: string;
   brand?: string;
   hasCost?: TriFilter;
@@ -65,10 +69,13 @@ export interface InventoryFacets {
 
 export interface InventorySummaryCounts {
   totalItems: number;
+  alcoholCount: number;
+  nonAlcoholCount: number;
   missingCostCount: number;
   flaggedCount: number;
   hi5ConfirmCount: number;
   missingLogoCount: number;
+  unverifiedCount: number;
 }
 
 export interface ItemsResponse {
@@ -566,11 +573,87 @@ export interface CloverMerchantOverview {
   checkedAt: string;
 }
 
+export type CloverSyncMode = 'merge_preserve' | 'replace_catalog' | 'new_only';
+
+export interface CloverPullOptions {
+  includeHidden: boolean;
+  skipZeroPrice: boolean;
+  inStockOnly: boolean;
+  categoryNames: string[];
+  applyNormalization: boolean;
+  autoClassifyHi5: boolean;
+}
+
+export interface CloverPushFieldOptions {
+  pushName: boolean;
+  pushPrice: boolean;
+  pushCost: boolean;
+  pushUpc: boolean;
+  syncStock: boolean;
+  createIfDraft: boolean;
+}
+
+export interface CloverSyncPreferences {
+  syncMode: CloverSyncMode;
+  autoPopulateDatabase: boolean;
+  overwritePrice: boolean;
+  overwriteStock: boolean;
+  overwriteCost: boolean;
+  preserveEnrichments: boolean;
+  autoRefreshMinutes: 0 | 15 | 30 | 60;
+  pullOptions: CloverPullOptions;
+  pushOptions: CloverPushFieldOptions;
+}
+
+export interface CloverPopulateDatabaseResult {
+  mode: CloverSyncMode;
+  totalPulled: number;
+  filteredOutCount: number;
+  importedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  removedSeedCount: number;
+  syncedAt: string;
+}
+
 export interface CloverSyncInventoryResponse {
   items: CanonicalItem[];
   needsNameFixCount: number;
   missingCostCount: number;
+  filteredOutCount?: number;
+  appliedOptions?: Partial<CloverPullOptions>;
   fetchedAt: string;
+}
+
+export interface CatalogNormalizationResult {
+  totalChecked: number;
+  updatedCount: number;
+  namesNormalized: number;
+  categoriesStandardized: number;
+  packConfigsUpdated: number;
+  hi5Updated: number;
+  upcsCleaned: number;
+}
+
+export type ItemVerificationIssueCode =
+  | 'MISSING_COST'
+  | 'MISSING_PRICE'
+  | 'BELOW_COST'
+  | 'UNNORMALIZED_NAME'
+  | 'UNCATEGORIZED'
+  | 'MISSING_PACK_CONFIG'
+  | 'MISSING_UPC'
+  | 'MISSING_VENDOR'
+  | 'MISSING_MEDIA'
+  | 'HI5_UNVERIFIED'
+  | 'FLAGGED_REVIEW';
+
+export interface ItemVerificationIssue {
+  code: ItemVerificationIssueCode;
+  label: string;
+  detail: string;
+  severity: 'critical' | 'warning' | 'info';
+  autoFixable: boolean;
 }
 
 export interface CloverPushItemResult {
@@ -615,6 +698,7 @@ export interface AuthUser {
 
 export type AppSection =
   | 'inventory'
+  | 'needs_fix'
   | 'import'
   | 'enrichment'
   | 'pricing'

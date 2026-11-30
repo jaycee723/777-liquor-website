@@ -6,22 +6,33 @@ import {
   CheckCircle2,
   CloudDownload,
   CloudUpload,
+  Database,
   FolderPlus,
   Package,
   RefreshCw,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   TrendingUp,
 } from 'lucide-react';
 import {
   CanonicalItem,
   CloverMerchantOverview,
+  CloverPopulateDatabaseResult,
   CloverStatusResponse,
   CloverSyncInventoryResponse,
+  CloverSyncMode,
+  CloverSyncPreferences,
   CloverSyncSalesResponse,
 } from '../types/inventory';
 import { apiClient } from '../services/apiClient';
-import { cloverService } from '../services/cloverService';
+import {
+  cloverService,
+  loadCloverSyncPreferences,
+  loadLastCloverPopulateMeta,
+  saveCloverSyncPreferences,
+} from '../services/cloverService';
+import { isAlcoholItem } from '../utils/inventoryRules';
 import { CloverSyncStatusBadge } from './CloverSyncStatusBadge';
 
 interface CloverSyncPanelProps {
@@ -30,6 +41,7 @@ interface CloverSyncPanelProps {
 }
 
 type BridgeTab = 'inventory' | 'sales' | 'settings';
+type ReviewQuickFilter = 'all' | 'alcohol' | 'non_alcohol' | 'name_fixes' | 'missing_cost';
 
 const CATEGORY_PRESETS = [
   'BEER',
@@ -49,16 +61,21 @@ export function CloverSyncPanel({
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [overview, setOverview] = useState<CloverMerchantOverview | null>(null);
 
+  // Persistent Clover Sync Customization Preferences
+  const [prefs, setPrefs] = useState<CloverSyncPreferences>(() => loadCloverSyncPreferences());
+  const [showCustomRules, setShowCustomRules] = useState(true);
+  const [lastPopulateMeta, setLastPopulateMeta] = useState<CloverPopulateDatabaseResult | null>(() =>
+    loadLastCloverPopulateMeta()
+  );
+
   // Inventory Read/Write state
   const [pulling, setPulling] = useState(false);
   const [importing, setImporting] = useState(false);
   const [pushing, setPushing] = useState(false);
-  const [syncStockOnPush, setSyncStockOnPush] = useState(false);
-  const [createDraftsOnPush, setCreateDraftsOnPush] = useState(false);
   const [syncResult, setSyncResult] = useState<CloverSyncInventoryResponse | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [filterQuery, setFilterQuery] = useState('');
-  const [onlyNameFixes, setOnlyNameFixes] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<ReviewQuickFilter>('all');
 
   // Sales Reports & Metrics state
   const [salesWindowDays, setSalesWindowDays] = useState<7 | 30 | 60 | 90>(30);
@@ -70,6 +87,17 @@ export function CloverSyncPanel({
   const [creatingCategory, setCreatingCategory] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
+
+  const updatePrefs = useCallback(
+    (updater: (prev: CloverSyncPreferences) => CloverSyncPreferences) => {
+      setPrefs((prev) => {
+        const next = updater(prev);
+        saveCloverSyncPreferences(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -106,26 +134,50 @@ export function CloverSyncPanel({
     }
   };
 
-  const handlePullCloverInventory = async () => {
-    setPulling(true);
-    setError(null);
-    try {
-      const data = await apiClient.syncCloverInventory();
-      setSyncResult(data);
-      // Keep push selection OFF by default so staff explicitly approve writes back to Clover
-      setSelectedIds(new Set());
-      onToast(
-        'success',
-        `Pulled ${data.items.length} items from Clover POS (${data.needsNameFixCount} need capitalization cleanup).`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to fetch Clover inventory.';
-      setError(msg);
-      onToast('error', msg);
-    } finally {
-      setPulling(false);
-    }
-  };
+  const handlePullCloverInventory = useCallback(
+    async (forcePopulate?: boolean) => {
+      setPulling(true);
+      setError(null);
+      try {
+        const shouldPopulate = forcePopulate ?? prefs.autoPopulateDatabase;
+        if (shouldPopulate) {
+          const { syncResponse, populateResult } = await apiClient.pullAndPopulateFromClover(prefs);
+          setSyncResult(syncResponse);
+          setLastPopulateMeta(populateResult);
+          setSelectedIds(new Set());
+          onToast(
+            'success',
+            `Pulled ${syncResponse.items.length} Clover SKUs and populated 777 DB (${populateResult.importedCount} new, ${populateResult.updatedCount} updated${populateResult.filteredOutCount > 0 ? `, ${populateResult.filteredOutCount} filtered` : ''}).`
+          );
+        } else {
+          const data = await apiClient.syncCloverInventory(prefs.pullOptions);
+          setSyncResult(data);
+          setSelectedIds(new Set());
+          onToast(
+            'success',
+            `Pulled ${data.items.length} items from Clover POS (${data.needsNameFixCount} need capitalization cleanup). Click Save Into 777 Database to populate.`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to fetch Clover inventory.';
+        setError(msg);
+        onToast('error', msg);
+      } finally {
+        setPulling(false);
+      }
+    },
+    [prefs, onToast]
+  );
+
+  // Auto-refresh interval when scheduled
+  useEffect(() => {
+    if (!status?.configured || prefs.autoRefreshMinutes <= 0) return;
+    const ms = prefs.autoRefreshMinutes * 60_000;
+    const id = window.setInterval(() => {
+      void handlePullCloverInventory(true);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [status?.configured, prefs.autoRefreshMinutes, handlePullCloverInventory]);
 
   const handleLoadLocalCatalogForPush = async () => {
     setError(null);
@@ -156,25 +208,18 @@ export function CloverSyncPanel({
     setImporting(true);
     setError(null);
     try {
-      const existing = await apiClient.getAllItemsForMatching();
-      const existingIds = new Set(existing.map((i) => i.clover_id));
-      const res = await apiClient.importData({
-        kind: 'inventory',
-        filename: `Clover_Live_Sync_${new Date().toISOString().slice(0, 10)}.json`,
-        sourceLabel: 'Clover REST API',
-        inventoryRows: syncResult.items.map((item) => ({
-          decision: existingIds.has(item.clover_id) ? 'update' : 'import',
-          matchedCloverId: existingIds.has(item.clover_id) ? item.clover_id : null,
-          item,
-        })),
-      });
-      void apiClient.syncCatalogToFirestore().catch(() => {});
+      const res = await apiClient.populateCatalogFromClover(
+        syncResult.items,
+        prefs,
+        syncResult.filteredOutCount ?? 0
+      );
+      setLastPopulateMeta(res);
       onToast(
         'success',
-        `Imported ${res.importedCount} new and updated ${res.updatedCount} Clover items into 777 Inventory.`
+        `Populated 777 Database (${res.mode.replace('_', ' ')}): ${res.importedCount} new, ${res.updatedCount} updated, ${res.skippedCount} skipped.`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save Clover items into catalog.';
+      const msg = err instanceof Error ? err.message : 'Failed to populate 777 database.';
       setError(msg);
       onToast('error', msg);
     } finally {
@@ -188,10 +233,7 @@ export function CloverSyncPanel({
     setError(null);
     try {
       const chosen: CanonicalItem[] = syncResult.items.filter((i) => selectedIds.has(i.clover_id));
-      const res = await apiClient.pushItemsToClover(chosen, {
-        syncStock: syncStockOnPush,
-        createIfDraft: createDraftsOnPush,
-      });
+      const res = await apiClient.pushItemsToClover(chosen, prefs.pushOptions);
       if (res.failedCount > 0) {
         onToast(
           'error',
@@ -269,8 +311,29 @@ export function CloverSyncPanel({
     void handleCreateCategory(newCategoryName);
   };
 
+  const toggleCategoryFilter = (categoryName: string) => {
+    updatePrefs((prev) => {
+      const current = prev.pullOptions.categoryNames;
+      const exists = current.includes(categoryName);
+      return {
+        ...prev,
+        pullOptions: {
+          ...prev.pullOptions,
+          categoryNames: exists
+            ? current.filter((c) => c !== categoryName)
+            : [...current, categoryName],
+        },
+      };
+    });
+  };
+
   const itemsNeedingNameFix = useMemo(
     () => (syncResult?.items ?? []).filter((i) => i.name !== i.normalized_name),
+    [syncResult]
+  );
+
+  const alcoholPulledCount = useMemo(
+    () => (syncResult?.items ?? []).filter((i) => isAlcoholItem(i)).length,
     [syncResult]
   );
 
@@ -278,7 +341,10 @@ export function CloverSyncPanel({
     const source = syncResult?.items ?? [];
     const q = filterQuery.trim().toLowerCase();
     return source.filter((item) => {
-      if (onlyNameFixes && item.name === item.normalized_name) return false;
+      if (reviewFilter === 'alcohol' && !isAlcoholItem(item)) return false;
+      if (reviewFilter === 'non_alcohol' && isAlcoholItem(item)) return false;
+      if (reviewFilter === 'name_fixes' && item.name === item.normalized_name) return false;
+      if (reviewFilter === 'missing_cost' && item.cost !== null) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -288,7 +354,7 @@ export function CloverSyncPanel({
         item.clover_id.toLowerCase().includes(q)
       );
     });
-  }, [syncResult, filterQuery, onlyNameFixes]);
+  }, [syncResult, filterQuery, reviewFilter]);
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => {
@@ -301,6 +367,10 @@ export function CloverSyncPanel({
 
   const selectAllNameFixes = () => {
     setSelectedIds(new Set(itemsNeedingNameFix.slice(0, 50).map((i) => i.clover_id)));
+  };
+
+  const selectVisibleItems = () => {
+    setSelectedIds(new Set(filteredSyncItems.slice(0, 50).map((i) => i.clover_id)));
   };
 
   const formatMoney = (amount: number) =>
@@ -461,35 +531,404 @@ export function CloverSyncPanel({
       {/* TAB 1: INVENTORY READ & WRITE */}
       {activeTab === 'inventory' && (
         <div className="space-y-4">
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-                Pull Clover Items, Normalize Names &amp; Push Fixes Back
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Every pulled item is checked against your store capitalization rules (<span className="font-mono">11oz</span>, <span className="font-mono">1 L</span>) and HI-5 eligibility. Nothing writes to Clover until you check items and click Push.
-              </p>
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                  Pull Clover Inventory, Populate 777 Database &amp; Push Fixes Back
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Configure pull filters, normalization, and merge rules below. Your preferences are also used when clicking Refresh Inventory from the main Inventory Grid.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={pulling || !status?.configured}
+                  onClick={() => void handlePullCloverInventory(true)}
+                  data-testid="clover-pull-populate-btn"
+                  className="h-10 px-4 inline-flex items-center gap-2 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{pulling ? 'Syncing Clover…' : 'Pull & Populate Database'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={pulling || !status?.configured}
+                  onClick={() => void handlePullCloverInventory(false)}
+                  data-testid="clover-pull-btn"
+                  className="h-10 px-3.5 inline-flex items-center gap-2 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pull Preview Only</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLoadLocalCatalogForPush()}
+                  data-testid="clover-load-local-btn"
+                  className="h-10 px-3.5 inline-flex items-center gap-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>Load 777 Catalog</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomRules((v) => !v)}
+                  className="h-10 px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{showCustomRules ? 'Hide Rules' : 'Sync Rules'}</span>
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={pulling || !status?.configured}
-                onClick={() => void handlePullCloverInventory()}
-                data-testid="clover-pull-btn"
-                className="h-10 px-4 inline-flex items-center gap-2 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{pulling ? 'Pulling from Clover…' : 'Pull Clover Inventory'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleLoadLocalCatalogForPush()}
-                data-testid="clover-load-local-btn"
-                className="h-10 px-3.5 inline-flex items-center gap-2 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <span>Load 777 Catalog for Push</span>
-              </button>
-            </div>
+
+            {lastPopulateMeta && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600 dark:text-slate-300">
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    Last DB Populate
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    {lastPopulateMeta.importedCount} new · {lastPopulateMeta.updatedCount} updated ·{' '}
+                    {lastPopulateMeta.skippedCount} skipped
+                    {lastPopulateMeta.filteredOutCount > 0
+                      ? ` · ${lastPopulateMeta.filteredOutCount} filtered`
+                      : ''}
+                    {lastPopulateMeta.removedSeedCount > 0
+                      ? ` · ${lastPopulateMeta.removedSeedCount} replaced`
+                      : ''}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {new Date(lastPopulateMeta.syncedAt).toLocaleString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onNavigateInventory}
+                  className="text-blue-700 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>View in Inventory Grid</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {/* Sync Customization & Database Rules */}
+            {showCustomRules && (
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
+                {/* Column 1: Database Population Mode & Schedule */}
+                <div className="space-y-3">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    1. Database Populate Mode
+                  </div>
+                  <div className="space-y-1.5">
+                    {(
+                      [
+                        {
+                          id: 'merge_preserve',
+                          label: 'Merge & Preserve',
+                          desc: 'Updates matching SKUs and adds new Clover items while keeping local enrichments.',
+                        },
+                        {
+                          id: 'replace_catalog',
+                          label: 'Replace Catalog',
+                          desc: 'Replaces seed/stale items so your 777 DB mirrors live Clover POS exactly.',
+                        },
+                        {
+                          id: 'new_only',
+                          label: 'New SKUs Only',
+                          desc: 'Adds brand-new Clover items without touching existing 777 catalog rows.',
+                        },
+                      ] as Array<{ id: CloverSyncMode; label: string; desc: string }>
+                    ).map((opt) => (
+                      <label
+                        key={opt.id}
+                        className="flex items-start gap-2 cursor-pointer text-slate-700 dark:text-slate-300"
+                      >
+                        <input
+                          type="radio"
+                          name="clover-sync-mode"
+                          checked={prefs.syncMode === opt.id}
+                          onChange={() => updatePrefs((p) => ({ ...p, syncMode: opt.id }))}
+                          className="mt-0.5 text-blue-700"
+                        />
+                        <span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {opt.label}
+                          </span>
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                            {opt.desc}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="pt-1 space-y-2">
+                    <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.autoPopulateDatabase}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({ ...p, autoPopulateDatabase: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Auto-populate 777 DB on pull</span>
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="clover-auto-refresh" className="text-slate-600 dark:text-slate-400">
+                        Auto-refresh:
+                      </label>
+                      <select
+                        id="clover-auto-refresh"
+                        value={prefs.autoRefreshMinutes}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            autoRefreshMinutes: Number(e.target.value) as 0 | 15 | 30 | 60,
+                          }))
+                        }
+                        className="h-8 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                      >
+                        <option value={0}>Manual only</option>
+                        <option value={15}>Every 15 min</option>
+                        <option value={30}>Every 30 min</option>
+                        <option value={60}>Every 60 min</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Column 2: Pull Filters & Normalization */}
+                <div className="space-y-3">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    2. Pull Filters &amp; Store Rules
+                  </div>
+                  <div className="space-y-2 text-slate-700 dark:text-slate-300">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.pullOptions.includeHidden}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            pullOptions: { ...p.pullOptions, includeHidden: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Include hidden Clover items</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.pullOptions.skipZeroPrice}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            pullOptions: { ...p.pullOptions, skipZeroPrice: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Skip $0.00 / unpriced items</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.pullOptions.inStockOnly}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            pullOptions: { ...p.pullOptions, inStockOnly: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>In-stock items only (qty &gt; 0)</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.pullOptions.applyNormalization}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            pullOptions: { ...p.pullOptions, applyNormalization: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Apply Title Case, 11oz / 1 L &amp; pack rules</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.pullOptions.autoClassifyHi5}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            pullOptions: { ...p.pullOptions, autoClassifyHi5: e.target.checked },
+                          }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Auto-classify Hawaii HI-5 eligibility</span>
+                    </label>
+                  </div>
+
+                  {/* Category Allowlist Filter */}
+                  <div className="pt-1 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-600 dark:text-slate-400">
+                        Clover Category Filter{' '}
+                        {prefs.pullOptions.categoryNames.length > 0
+                          ? `(${prefs.pullOptions.categoryNames.length} selected)`
+                          : '(All)'}
+                      </span>
+                      {prefs.pullOptions.categoryNames.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePrefs((p) => ({
+                              ...p,
+                              pullOptions: { ...p.pullOptions, categoryNames: [] },
+                            }))
+                          }
+                          className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    {overview?.categories && overview.categories.length > 0 ? (
+                      <div className="max-h-24 overflow-y-auto flex flex-wrap gap-1.5">
+                        {overview.categories.map((cat) => {
+                          const active = prefs.pullOptions.categoryNames.includes(cat.name);
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => toggleCategoryFilter(cat.name)}
+                              className={`h-7 px-2 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                                active
+                                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {cat.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={loadingOverview || !status?.configured}
+                        onClick={() => void handleLoadOverview()}
+                        className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        Load Clover categories to filter by department
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Column 3: Field Merge & Selective Push Controls */}
+                <div className="space-y-3">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    3. Field Overwrite &amp; Push Fields
+                  </div>
+                  <div className="space-y-1.5 text-slate-700 dark:text-slate-300">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.overwritePrice}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({ ...p, overwritePrice: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Overwrite shelf price from Clover</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.overwriteStock}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({ ...p, overwriteStock: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Overwrite on-hand stock from Clover</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.overwriteCost}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({ ...p, overwriteCost: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Overwrite wholesale cost from Clover</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prefs.preserveEnrichments}
+                        onChange={(e) =>
+                          updatePrefs((p) => ({ ...p, preserveEnrichments: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                      />
+                      <span>Preserve enriched logos, photos, vendors &amp; packs</span>
+                    </label>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      Fields to write when pushing to Clover:
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-slate-700 dark:text-slate-300">
+                      {(
+                        [
+                          { key: 'pushName', label: 'Normalized Name' },
+                          { key: 'pushPrice', label: 'Shelf Price' },
+                          { key: 'pushCost', label: 'Vendor Cost' },
+                          { key: 'pushUpc', label: 'UPC Barcode' },
+                          { key: 'syncStock', label: 'Stock Qty' },
+                          { key: 'createIfDraft', label: 'Create Drafts' },
+                        ] as const
+                      ).map((field) => (
+                        <label key={field.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prefs.pushOptions[field.key]}
+                            onChange={(e) =>
+                              updatePrefs((p) => ({
+                                ...p,
+                                pushOptions: { ...p.pushOptions, [field.key]: e.target.checked },
+                              }))
+                            }
+                            className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-700"
+                          />
+                          <span>{field.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
 
           {syncResult && (
@@ -501,16 +940,25 @@ export function CloverSyncPanel({
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {syncResult.needsNameFixCount} names need Title Case / unit fixes ·{' '}
-                    {syncResult.missingCostCount} missing vendor cost · Check rows below to write updates back to Clover POS.
+                    {syncResult.missingCostCount} missing vendor cost
+                    {syncResult.filteredOutCount ? ` · ${syncResult.filteredOutCount} filtered out` : ''} ·{' '}
+                    Check rows below to write selected fields back to Clover POS.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={selectVisibleItems}
+                    className="h-9 px-3 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Select Visible ({Math.min(50, filteredSyncItems.length)})
+                  </button>
                   {itemsNeedingNameFix.length > 0 && (
                     <button
                       type="button"
                       onClick={selectAllNameFixes}
-                      className="h-9 px-3 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                      className="h-9 px-3 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Select Name Fixes ({Math.min(50, itemsNeedingNameFix.length)})
                     </button>
@@ -519,17 +967,17 @@ export function CloverSyncPanel({
                     type="button"
                     disabled={importing}
                     onClick={() => void handleImportToCatalog()}
-                    className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                    className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <span>{importing ? 'Saving…' : 'Save Into 777 Catalog'}</span>
-                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Database className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{importing ? 'Populating…' : 'Populate 777 Database'}</span>
                   </button>
                   <button
                     type="button"
                     disabled={pushing || selectedIds.size === 0 || !status?.configured}
                     onClick={() => void handlePushFixesToClover()}
                     data-testid="clover-push-selected-btn"
-                    className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
+                    className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
@@ -539,38 +987,8 @@ export function CloverSyncPanel({
                 </div>
               </div>
 
-              <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={syncStockOnPush}
-                      onChange={(e) => setSyncStockOnPush(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
-                    />
-                    <span>Overwrite Clover stock counts on push</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={createDraftsOnPush}
-                      onChange={(e) => setCreateDraftsOnPush(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
-                    />
-                    <span>Create new Clover items for local draft SKUs</span>
-                  </label>
-                </div>
-                <button
-                  type="button"
-                  onClick={onNavigateInventory}
-                  className="text-blue-700 dark:text-blue-400 font-medium hover:underline cursor-pointer"
-                >
-                  Open Full Inventory Grid
-                </button>
-              </div>
-
-              <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-3 flex-1">
+              <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
                   <label htmlFor="clover-review-search" className="sr-only">
                     Filter pulled Clover SKUs
                   </label>
@@ -580,22 +998,49 @@ export function CloverSyncPanel({
                     value={filterQuery}
                     onChange={(e) => setFilterQuery(e.target.value)}
                     placeholder="Search Clover SKU, name, UPC, or category…"
-                    className="h-9 w-full sm:w-72 px-3 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                    className="h-9 w-full sm:w-64 px-3 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                   />
-                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={onlyNameFixes}
-                      onChange={(e) => setOnlyNameFixes(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-700"
-                    />
-                    <span>Needs name fix only ({itemsNeedingNameFix.length.toLocaleString()})</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'all', label: `All (${syncResult.items.length})` },
+                        { id: 'alcohol', label: `Alcohol (${alcoholPulledCount})` },
+                        {
+                          id: 'non_alcohol',
+                          label: `Non-Alc (${syncResult.items.length - alcoholPulledCount})`,
+                        },
+                        { id: 'name_fixes', label: `Name Fixes (${itemsNeedingNameFix.length})` },
+                        { id: 'missing_cost', label: `No Cost (${syncResult.missingCostCount})` },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        onClick={() => setReviewFilter(btn.id)}
+                        className={`h-8 px-2.5 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          reviewFilter === btn.id
+                            ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                  Showing {Math.min(100, filteredSyncItems.length).toLocaleString()} of{' '}
-                  {filteredSyncItems.length.toLocaleString()} matching SKUs
-                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Showing {Math.min(100, filteredSyncItems.length).toLocaleString()} of{' '}
+                    {filteredSyncItems.length.toLocaleString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onNavigateInventory}
+                    className="text-blue-700 dark:text-blue-400 font-medium hover:underline cursor-pointer"
+                  >
+                    Open Full Grid
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto max-h-[420px]">

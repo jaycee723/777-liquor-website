@@ -249,7 +249,8 @@ function deriveCoolerDoorSize(item: CanonicalItem): string {
  */
 export function buildCoolerDoorCatalogPayload(
   items: CanonicalItem[],
-  publishedAt = new Date().toISOString()
+  publishedAt = new Date().toISOString(),
+  options?: { cloverIds?: string[] }
 ): CoolerDoorPushResponse {
   const byCategory: Record<'Beer' | 'RTD' | 'Spirits' | 'Wine', number> = {
     Beer: 0,
@@ -260,8 +261,13 @@ export function buildCoolerDoorCatalogPayload(
   const missingLogosSet = new Set<string>();
   const coolerItems: CoolerDoorCatalogItem[] = [];
   let excludedCount = 0;
+  const allowedIds =
+    options?.cloverIds && options.cloverIds.length > 0 ? new Set(options.cloverIds) : null;
 
   for (const item of items) {
+    if (allowedIds && !allowedIds.has(item.clover_id)) {
+      continue;
+    }
     if (!ALCOHOL_CATEGORIES.has(item.category as CoolerDoorCatalogItem['category'])) {
       excludedCount += 1;
       continue;

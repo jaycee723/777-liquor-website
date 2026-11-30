@@ -17,10 +17,11 @@ function createMemoryTokenStorage(initial: string | null = null): TokenStorage {
   };
 }
 
-test('buildItemsQueryString serializes filters, flags, sort, and pagination cleanly', () => {
+test('buildItemsQueryString serializes filters, alcoholFilter, flags, sort, and pagination cleanly', () => {
   const qs = buildItemsQueryString({
     search: 'kona',
     category: 'Beer',
+    alcoholFilter: 'alcohol',
     hasCost: 'no',
     hasLogo: 'all',
     flag: 'NO_COST',
@@ -31,8 +32,9 @@ test('buildItemsQueryString serializes filters, flags, sort, and pagination clea
 
   assert.equal(
     qs,
-    '?search=kona&category=Beer&has_cost=no&flags=NO_COST&sort=price%3Adesc&page=2&page_size=30'
+    '?search=kona&category=Beer&alcohol_filter=alcohol&has_cost=no&flags=NO_COST&sort=price%3Adesc&page=2&page_size=30'
   );
+  assert.equal(buildItemsQueryString({ alcoholFilter: 'all' }), '');
   assert.equal(buildItemsQueryString({}), '');
 });
 
@@ -71,6 +73,9 @@ test('createApiClient routes to mock repository when useMockApi is true', async 
             flaggedCount: 0,
             hi5ConfirmCount: 0,
             missingLogoCount: 0,
+            alcoholCount: 0,
+            nonAlcoholCount: 0,
+            unverifiedCount: 0,
           },
         };
       },
@@ -135,6 +140,9 @@ test('live mode sends credentials, JSON headers, and Bearer Authorization header
           flaggedCount: 0,
           hi5ConfirmCount: 0,
           missingLogoCount: 0,
+          alcoholCount: 0,
+          nonAlcoholCount: 0,
+          unverifiedCount: 0,
         },
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -360,4 +368,90 @@ test('live enrichment actions follow POST /api/enrich -> 202 job_id -> GET /api/
   assert.equal(applied.item.cost, 2.95);
   assert.equal(applied.item.logo_url, '/images/brands/sapporo.png');
 });
+
+test('populateCatalogFromClover and normalizeCatalog update catalog and preserve local enrichments', async () => {
+  const client = createApiClient({ useMockApi: true });
+  await client.resetDemoData();
+
+  const before = await client.getAllItemsForMatching();
+  assert.ok(before.length > 0);
+
+  const cloverIncoming = [
+    {
+      ...before[0],
+      name: 'asahi super dry 11.2 oz 6 pack',
+      normalized_name: 'asahi super dry 11.2 oz 6 pack',
+      price: 14.99,
+      logo_url: null,
+      vendor: null,
+    },
+    {
+      clover_id: 'CLV-NEW-9991',
+      name: 'suntory toki whisky 750 ml',
+      normalized_name: 'suntory toki whisky 750 ml',
+      brand: 'suntory',
+      category: 'Liquor',
+      subcategory: '',
+      upc: '080686 957010',
+      price: 39.99,
+      cost: null,
+      cost_source: null,
+      vendor: null,
+      unit_size: '',
+      sell_pack_qty: null,
+      packs_per_case: null,
+      hi5_eligible: 'Confirm' as const,
+      logo_url: null,
+      image_url: null,
+      quantity: 8,
+      flags: ['NO_COST' as const, 'HI5_CONFIRM' as const],
+      suggested_price: null,
+    },
+  ];
+
+  const popRes = await client.populateCatalogFromClover(cloverIncoming, {
+    syncMode: 'merge_preserve',
+    autoPopulateDatabase: true,
+    overwritePrice: true,
+    overwriteStock: true,
+    overwriteCost: false,
+    preserveEnrichments: true,
+    autoRefreshMinutes: 0,
+    pullOptions: {
+      includeHidden: false,
+      skipZeroPrice: false,
+      inStockOnly: false,
+      categoryNames: [],
+      applyNormalization: true,
+      autoClassifyHi5: true,
+    },
+    pushOptions: {
+      pushName: true,
+      pushPrice: true,
+      pushCost: true,
+      pushUpc: true,
+      syncStock: false,
+      createIfDraft: false,
+    },
+  });
+
+  assert.equal(popRes.importedCount, 1);
+  assert.equal(popRes.updatedCount, 1);
+
+  const normRes = await client.normalizeCatalog(['CLV-NEW-9991']);
+  assert.equal(normRes.totalChecked, 1);
+  assert.equal(normRes.updatedCount, 1);
+
+  const afterAll = await client.getAllItemsForMatching();
+  assert.equal(afterAll.length, before.length + 1);
+  const normalizedNew = afterAll.find((i) => i.clover_id === 'CLV-NEW-9991');
+  assert.ok(normalizedNew);
+  assert.equal(normalizedNew.normalized_name, 'Suntory Toki Whisky 750mL');
+  assert.equal(normalizedNew.category, 'Spirits');
+  assert.equal(normalizedNew.hi5_eligible, 'No');
+  assert.equal(normalizedNew.cost, null);
+
+  await client.resetDemoData();
+});
+
 

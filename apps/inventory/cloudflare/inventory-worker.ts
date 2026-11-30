@@ -10,12 +10,14 @@ import {
   aggregateCloverOrdersToSales,
   buildCloverItemUpdatePayload,
   CloverApiError,
-  collectPaginatedCloverItems,
+  collectPaginatedCloverItemsWithStats,
   convertCloverTaxRateToPercent,
   executeCloverFetchWithRetry,
   isValidCloverItemId,
   maskMerchantId,
   resolveSafeCloverBaseUrl,
+  sanitizeCloverPullOptions,
+  sanitizeCloverPushOptions,
   validateCloverV3ResourcePath,
   type CloverRawItem,
   type CloverRawOrder,
@@ -403,17 +405,23 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
   }
 
   if (path === '/api/clover/sync-inventory' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { options?: unknown };
+    const appliedOptions = sanitizeCloverPullOptions(body?.options ?? body);
     try {
-      const items = await collectPaginatedCloverItems((limit, offset) =>
-        cloverEdgeFetch<{ elements?: CloverRawItem[] }>(
-          env,
-          `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
-        )
+      const { items, filteredOutCount } = await collectPaginatedCloverItemsWithStats(
+        (limit, offset) =>
+          cloverEdgeFetch<{ elements?: CloverRawItem[] }>(
+            env,
+            `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
+          ),
+        { pullOptions: appliedOptions }
       );
       return json({
         items,
         needsNameFixCount: items.filter((i) => i.name !== i.normalized_name).length,
         missingCostCount: items.filter((i) => i.cost === null).length,
+        filteredOutCount,
+        appliedOptions,
         fetchedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -427,7 +435,13 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
     if (!body.item || typeof body.item !== 'object') {
       return json({ error: 'invalid_request', message: 'Item payload is required.' }, 400);
     }
-    const payload = buildCloverItemUpdatePayload(body.item);
+    const payload = buildCloverItemUpdatePayload(body.item, {
+      pushName: true,
+      pushPrice: true,
+      pushCost: true,
+      pushUpc: true,
+    });
+    const displayName = payload.name || body.item.normalized_name || body.item.name;
     try {
       const created = await cloverEdgeFetch<{ id: string; name?: string }>(env, '/items', {
         method: 'POST',
@@ -443,7 +457,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       return json(
         {
           clover_id: created.id,
-          normalized_name: created.name || payload.name,
+          normalized_name: created.name || displayName,
           ok: true,
           created: true,
         },
@@ -458,6 +472,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
   if (path === '/api/clover/push-items' && method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as {
       items?: CanonicalItem[];
+      options?: unknown;
+      pushName?: boolean;
+      pushPrice?: boolean;
+      pushCost?: boolean;
+      pushUpc?: boolean;
       syncStock?: boolean;
       createIfDraft?: boolean;
     };
@@ -466,6 +485,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
       return json({ error: 'invalid_request', message: 'Provide at least one item to push.' }, 400);
     }
 
+    const pushOpts = sanitizeCloverPushOptions(body.options ?? body);
     const results = [];
     let updatedCount = 0;
     let failedCount = 0;
@@ -476,13 +496,18 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
 
       const id = (item.clover_id || '').trim();
       const isDraft = id.startsWith('DRAFT-') || id.startsWith('IMP-') || id.startsWith('CLV-');
-      const payload = buildCloverItemUpdatePayload(item);
 
       try {
-        if (isDraft && body.createIfDraft) {
+        if (isDraft && pushOpts.createIfDraft) {
+          const createPayload = buildCloverItemUpdatePayload(item, {
+            pushName: true,
+            pushPrice: true,
+            pushCost: true,
+            pushUpc: true,
+          });
           const created = await cloverEdgeFetch<{ id: string; name?: string }>(env, '/items', {
             method: 'POST',
-            body: JSON.stringify(payload),
+            body: JSON.stringify(createPayload),
           });
           if (created.id && Number.isFinite(item.quantity) && item.quantity >= 0) {
             await edgeSleep(120);
@@ -492,32 +517,50 @@ async function handleApiRequest(request: Request, env: WorkerEnv, url: URL): Pro
             }).catch(() => {});
           }
           updatedCount += 1;
-          results.push({ clover_id: created.id, normalized_name: payload.name, ok: true, created: true });
+          results.push({
+            clover_id: created.id,
+            normalized_name: created.name || createPayload.name || item.normalized_name,
+            ok: true,
+            created: true,
+          });
           continue;
         }
         if (!isValidCloverItemId(id)) {
           failedCount += 1;
-          results.push({ clover_id: id || 'INVALID', normalized_name: payload.name, ok: false, error: 'Invalid Clover item ID.' });
+          results.push({
+            clover_id: id || 'INVALID',
+            normalized_name: item.normalized_name,
+            ok: false,
+            error: 'Invalid Clover item ID.',
+          });
           continue;
         }
-        await cloverEdgeFetch(env, `/items/${encodeURIComponent(id)}`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        if (body.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
-          await edgeSleep(120);
+        const payload = buildCloverItemUpdatePayload(item, pushOpts);
+        const hasFields = Object.keys(payload).length > 0;
+        if (hasFields) {
+          await cloverEdgeFetch(env, `/items/${encodeURIComponent(id)}`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
+        if (pushOpts.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
+          if (hasFields) await edgeSleep(120);
           await cloverEdgeFetch(env, `/item_stocks/${encodeURIComponent(id)}`, {
             method: 'POST',
             body: JSON.stringify({ quantity: Math.round(item.quantity) }),
           });
         }
         updatedCount += 1;
-        results.push({ clover_id: id, normalized_name: payload.name, ok: true });
+        results.push({
+          clover_id: id,
+          normalized_name: payload.name || item.normalized_name,
+          ok: true,
+        });
       } catch (err) {
         failedCount += 1;
         results.push({
           clover_id: id,
-          normalized_name: payload.name,
+          normalized_name: item.normalized_name,
           ok: false,
           error: err instanceof Error ? err.message : 'Clover update failed.',
         });

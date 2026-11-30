@@ -18,6 +18,7 @@ import { ProductSuggestions } from './components/ProductSuggestions';
 import { ExportsPushCenter } from './components/ExportsPushCenter';
 import { LabelStudio } from './components/LabelStudio';
 import { PhaseRoadmapView } from './components/PhaseRoadmapView';
+import { UnverifiedItemsView } from './components/UnverifiedItemsView';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -26,6 +27,7 @@ function OperationsConsole() {
   const { user } = useAuth();
   const [activeSection, setActiveSection] = useState<AppSection>('inventory');
   const [importInitialMode, setImportInitialMode] = useState<'inventory' | 'clover'>('inventory');
+  const [exportsInitialTab, setExportsInitialTab] = useState<'toast' | 'cooler_door'>('toast');
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedBarcode, setScannedBarcode] = useState<{ code: string; nonce: number } | null>(
@@ -66,6 +68,7 @@ function OperationsConsole() {
         activeSection={activeSection}
         onSelectSection={(sec) => {
           if (sec === 'import') setImportInitialMode('inventory');
+          if (sec === 'exports') setExportsInitialTab('toast');
           setActiveSection(sec);
         }}
         onOpenScanner={() => setScannerOpen(true)}
@@ -80,6 +83,21 @@ function OperationsConsole() {
             onOpenScanner={() => setScannerOpen(true)}
             scannedBarcode={scannedBarcode}
             onSendToLabelStudio={handleSendToLabelStudio}
+            onNavigateNeedsFix={() => setActiveSection('needs_fix')}
+            onNavigateCoolerDoor={() => {
+              setExportsInitialTab('cooler_door');
+              setActiveSection('exports');
+            }}
+            onNavigateCloverSync={() => {
+              setImportInitialMode('clover');
+              setActiveSection('import');
+            }}
+          />
+        ) : activeSection === 'needs_fix' ? (
+          <UnverifiedItemsView
+            onToast={showToast}
+            onNavigateInventory={() => setActiveSection('inventory')}
+            onNavigateEnrichment={() => setActiveSection('enrichment')}
           />
         ) : activeSection === 'import' ? (
           <ImportWorkbench
@@ -106,6 +124,7 @@ function OperationsConsole() {
           />
         ) : activeSection === 'exports' ? (
           <ExportsPushCenter
+            initialTab={exportsInitialTab}
             onNavigateEnrichment={() => setActiveSection('enrichment')}
             onToast={showToast}
           />
@@ -120,7 +139,10 @@ function OperationsConsole() {
             section={activeSection}
             onReturnToInventory={() => setActiveSection('inventory')}
             onNavigateImport={() => setActiveSection('import')}
-            onNavigateExports={() => setActiveSection('exports')}
+            onNavigateExports={() => {
+              setExportsInitialTab('toast');
+              setActiveSection('exports');
+            }}
             onToast={showToast}
           />
         )}

@@ -93,7 +93,7 @@ const KNOWN_BRAND_DOMAINS: Array<{ match: RegExp; domain: string; label: string 
   { match: /caymus/i, domain: 'wagnerfamilyofwine.com', label: 'Caymus' },
   { match: /la\s*marca/i, domain: 'lamarcaprosecco.com', label: 'La Marca' },
   { match: /veuve\s*clicquot/i, domain: 'veuveclicquot.com', label: 'Veuve Clicquot' },
-  { match: /aloha\s*maid/i, domain: 'alohamaid.com', label: 'Aloha Maid' },
+  { match: /aloha\s*maid/i, domain: 'itoen.com', label: 'Aloha Maid (Ito En)' },
   { match: /hawaiian\s*sun/i, domain: 'hawaiiansunproducts.com', label: 'Hawaiian Sun' },
   { match: /ito\s*en/i, domain: 'itoen.com', label: 'Ito En' },
   { match: /honolulu\s*cookie/i, domain: 'honolulucookie.com', label: 'Honolulu Cookie Company' },
@@ -586,9 +586,9 @@ function buildCleanPhotoQueries(item: OnlineEnrichInput['item'], customQuery?: s
 interface OpenFoodFactsProduct {
   code?: string;
   product_name?: string;
-  brands?: string;
+  brands?: string | string[];
   quantity?: string;
-  categories?: string;
+  categories?: string | string[];
   image_front_url?: string;
   image_url?: string;
   image_front_small_url?: string;
@@ -601,6 +601,16 @@ interface OpenFoodFactsResponse {
 
 interface OpenFoodFactsSearchResponse {
   products?: OpenFoodFactsProduct[];
+  hits?: OpenFoodFactsProduct[];
+}
+
+function normalizeOffFieldText(value?: string | string[]): string {
+  if (!value) return '';
+  const list = Array.isArray(value) ? value : [value];
+  return list
+    .map((v) => String(v).replace(/^[a-z]{2}:/i, '').trim())
+    .filter(Boolean)
+    .join(', ');
 }
 
 interface UpcItemDbResponse {
@@ -763,43 +773,55 @@ async function searchOpenFoodFactsByName(
   item: OnlineEnrichInput['item'],
   customQuery?: string
 ): Promise<{ product: OpenFoodFactsProduct; pageUrl: string; verifiedImage: string | null } | null> {
-  const rawQuery = sanitizeText(
+  const cleanedFull = sanitizeText(
     customQuery ||
       item.normalized_name.replace(/\b\d+(?:\.\d+)?\s*(?:oz|ml|l|pk|pack|bottles?|cans?)\b/gi, '').trim() ||
       item.brand,
     80
   );
-  if (rawQuery.length < 3) return null;
+  if (cleanedFull.length < 3) return null;
 
-  const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
-    rawQuery
-  )}&search_simple=1&action=process&json=1&page_size=6&fields=code,product_name,brands,quantity,categories,image_front_url,image_url,image_front_small_url`;
-  const res = await fetchJsonWithTimeout<OpenFoodFactsSearchResponse>(url, 6000);
-  const products = res?.products ?? [];
-  if (products.length === 0) return null;
+  const words = cleanedFull.split(/\s+/).filter(Boolean);
+  const queryCandidates = Array.from(
+    new Set([
+      cleanedFull,
+      words.length > 3 ? words.slice(0, 3).join(' ') : '',
+      item.brand && words.length > 2 ? `${item.brand} ${words[0]}` : '',
+    ])
+  ).filter((q) => q.length >= 3);
 
   const targetText = `${item.brand} ${item.normalized_name}`.trim();
-  const ranked = products
-    .map((p) => {
-      const candidateText = `${p.brands || ''} ${p.product_name || ''}`.trim();
-      return {
-        product: p,
-        score: scoreProductNameMatch(targetText, candidateText),
-      };
-    })
-    .filter((entry) => entry.score >= 0.45)
-    .sort((a, b) => b.score - a.score);
 
-  for (const entry of ranked.slice(0, 3)) {
-    const prod = entry.product;
-    const rawPhoto = prod.image_front_url || prod.image_url || prod.image_front_small_url;
-    const verifiedImage = rawPhoto ? await verifyExternalImageUrl(rawPhoto, 4000) : null;
-    const code = sanitizeUpc(prod.code || '');
-    const pageUrl = code
-      ? `https://world.openfoodfacts.org/product/${encodeURIComponent(code)}`
-      : `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(rawQuery)}`;
-    if (verifiedImage || prod.product_name) {
-      return { product: prod, pageUrl, verifiedImage };
+  for (const q of queryCandidates.slice(0, 2)) {
+    const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(
+      q
+    )}&page_size=6&fields=code,product_name,brands,quantity,categories,image_front_url,image_url,image_front_small_url`;
+    const res = await fetchJsonWithTimeout<OpenFoodFactsSearchResponse>(url, 5500);
+    const products = res?.hits ?? res?.products ?? [];
+    if (products.length === 0) continue;
+
+    const ranked = products
+      .map((p) => {
+        const candidateText = `${normalizeOffFieldText(p.brands)} ${p.product_name || ''}`.trim();
+        return {
+          product: p,
+          score: scoreProductNameMatch(targetText, candidateText),
+        };
+      })
+      .filter((entry) => entry.score >= 0.4)
+      .sort((a, b) => b.score - a.score);
+
+    for (const entry of ranked.slice(0, 3)) {
+      const prod = entry.product;
+      const rawPhoto = prod.image_front_url || prod.image_url || prod.image_front_small_url;
+      const verifiedImage = rawPhoto ? await verifyExternalImageUrl(rawPhoto, 4000) : null;
+      const code = sanitizeUpc(prod.code || '');
+      const pageUrl = code
+        ? `https://world.openfoodfacts.org/product/${encodeURIComponent(code)}`
+        : `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}`;
+      if (verifiedImage) {
+        return { product: prod, pageUrl, verifiedImage };
+      }
     }
   }
 
@@ -898,7 +920,7 @@ export async function lookupUpcOnline(
       detail: prod.product_name || `Matched UPC ${upc}`,
     });
 
-    const prodBrand = sanitizeText(prod.brands?.split(',')[0] || '', 80);
+    const prodBrand = sanitizeText(normalizeOffFieldText(prod.brands).split(',')[0] || '', 80);
     if (prodBrand && (!item.brand || item.brand.toLowerCase() === 'unknown')) {
       proposals.push({
         field: 'brand',
@@ -937,7 +959,9 @@ export async function lookupUpcOnline(
       }
     }
 
-    const mappedCat = mapCategoryFromText(`${prod.categories || ''} ${prod.product_name || ''}`);
+    const mappedCat = mapCategoryFromText(
+      `${normalizeOffFieldText(prod.categories)} ${prod.product_name || ''}`
+    );
     if (mappedCat && (!item.category || item.category === 'Uncategorized')) {
       proposals.push({
         field: 'category',
@@ -1378,9 +1402,9 @@ Rules:
 }
 
 /**
- * Deterministic store capitalization & pack/case parser (always runs locally with zero latency)
+ * Deterministic store capitalization, Hawaii HI-5, and pack/case parser (always runs locally with zero latency)
  */
-function buildDeterministicContextProposals(
+export function buildDeterministicContextProposals(
   item: OnlineEnrichInput['item'],
   customQuery?: string
 ): EnrichProposal[] {
@@ -1411,7 +1435,7 @@ function buildDeterministicContextProposals(
   const parsedPack = extractPackCount(rawSourceName);
   const isSingleContainer =
     parsedPack === null &&
-    /\b(can|bottle|btl|single|box|bag|pouch|500\s*mL|750\s*mL|1\s*L|1\.75\s*L|22\s*oz|24\s*oz|16\s*oz)\b/i.test(
+    /\b(can|bottle|btl|single|box|bag|pouch|11(?:\.5)?\s*oz|12\s*oz|16\s*oz|22\s*oz|24\s*oz|500\s*mL|750\s*mL|1\s*L|1\.75\s*L)\b/i.test(
       rawSourceName
     );
   const effectivePackQty = parsedPack ?? (isSingleContainer ? 1 : null);
@@ -1437,7 +1461,7 @@ function buildDeterministicContextProposals(
         standardCasePacks = 12;
       } else if (/\b(1\.75\s*L)\b/i.test(rawSourceName)) {
         standardCasePacks = 6;
-      } else if (/\b(11\.5\s*oz|12\s*oz|16\s*oz|500\s*mL)\b/i.test(rawSourceName)) {
+      } else if (/\b(11(?:\.5)?\s*oz|12\s*oz|16\s*oz|500\s*mL)\b/i.test(rawSourceName)) {
         standardCasePacks = 24;
       }
     }
@@ -1451,6 +1475,21 @@ function buildDeterministicContextProposals(
         confidence: 'medium',
       });
     }
+  }
+
+  const expectedHi5 = determineHi5Eligibility(
+    item.category,
+    item.subcategory,
+    ruleNormalized || item.normalized_name
+  );
+  if (expectedHi5 && expectedHi5 !== item.hi5_eligible) {
+    proposals.push({
+      field: 'hi5_eligible',
+      currentValue: item.hi5_eligible,
+      proposedValue: expectedHi5,
+      source: 'Hawaii HI-5 Deposit Rule ($0.06/container)',
+      confidence: 'high',
+    });
   }
 
   return proposals;

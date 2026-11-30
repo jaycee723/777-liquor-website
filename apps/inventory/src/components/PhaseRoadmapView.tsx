@@ -12,7 +12,7 @@ import { firebaseProjectConfig } from '../lib/firebase';
 import { DeployConnectorsPanel } from './DeployConnectorsPanel';
 
 interface PhaseRoadmapViewProps {
-  section: Exclude<AppSection, 'inventory' | 'import'>;
+  section: Exclude<AppSection, 'inventory' | 'needs_fix' | 'import'>;
   onReturnToInventory: () => void;
   onNavigateImport: () => void;
   onNavigateExports?: () => void;
@@ -20,7 +20,7 @@ interface PhaseRoadmapViewProps {
 }
 
 const SECTION_SPECS: Record<
-  Exclude<AppSection, 'inventory' | 'import'>,
+  Exclude<AppSection, 'inventory' | 'needs_fix' | 'import'>,
   {
     title: string;
     phase: string;

@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   ScanBarcode,
+  AlertTriangle,
 } from 'lucide-react';
 import { AppSection } from '../types/inventory';
 import { useAuth } from '../context/AuthContext';
@@ -40,6 +41,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'inventory', label: 'Inventory', group: 'Catalog', icon: Package },
+  { id: 'needs_fix', label: 'Needs Fix', group: 'Catalog', icon: AlertTriangle },
   { id: 'import', label: 'Import', group: 'Catalog', icon: Upload },
   { id: 'enrichment', label: 'Enrichment', group: 'Catalog', icon: Sparkles },
   { id: 'pricing', label: 'Pricing Review', group: 'Catalog', icon: Tag },
@@ -52,6 +54,7 @@ const NAV_ITEMS: NavItem[] = [
 
 const SECTION_LABELS: Record<AppSection, string> = {
   inventory: 'Inventory Grid',
+  needs_fix: 'Unverified & Needs Fix',
   import: 'Import & Invoice OCR',
   enrichment: 'Catalog Enrichment',
   pricing: 'Pricing Review',

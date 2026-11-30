@@ -3,12 +3,17 @@ import {
   AuthUser,
   BulkPatchPayload,
   CanonicalItem,
+  CatalogNormalizationResult,
   CloverCategorySummary,
   CloverMerchantOverview,
+  CloverPopulateDatabaseResult,
+  CloverPullOptions,
+  CloverPushFieldOptions,
   CloverPushItemResult,
   CloverPushResponse,
   CloverStatusResponse,
   CloverSyncInventoryResponse,
+  CloverSyncPreferences,
   CloverSyncSalesResponse,
   CoolerDoorPushResponse,
   CreateLabelTemplatePayload,
@@ -41,8 +46,13 @@ import {
   computeEnrichmentFlagResolution,
   normalizeContractUpdatesToProposals,
 } from '../utils/enrichmentPricingRules';
+import { normalizeCanonicalItem } from '../utils/inventoryRules';
 import { ApiError, ApiErrorOptions } from './apiError';
-import { cloverService } from './cloverService';
+import {
+  cloverService,
+  loadCloverSyncPreferences,
+  saveLastCloverPopulateMeta,
+} from './cloverService';
 
 export { ApiError };
 export type { ApiErrorOptions };
@@ -105,6 +115,9 @@ export function buildItemsQueryString(query: ItemsQueryParams): string {
   const params = new URLSearchParams();
   if (query.search) params.set('search', query.search);
   if (query.category) params.set('category', query.category);
+  if (query.alcoholFilter && query.alcoholFilter !== 'all') {
+    params.set('alcohol_filter', query.alcoholFilter);
+  }
   if (query.vendor) params.set('vendor', query.vendor);
   if (query.brand) params.set('brand', query.brand);
   if (query.hasCost && query.hasCost !== 'all') params.set('has_cost', query.hasCost);
@@ -148,6 +161,8 @@ type MockRepository = Pick<
   Partial<
     Pick<
       typeof mockEngine,
+      | 'populateFromClover'
+      | 'normalizeCatalog'
       | 'enrichItem'
       | 'getPricingSuggestions'
       | 'applyPricing'
@@ -946,28 +961,45 @@ export function createApiClient(options: CreateApiClientOptions = {}) {
       });
     },
 
-    async previewCoolerDoorCatalog(): Promise<CoolerDoorPushResponse> {
+    async previewCoolerDoorCatalog(options?: {
+      cloverIds?: string[];
+    }): Promise<CoolerDoorPushResponse> {
       if (config.useMockApi) {
         if (!mockRepo.previewCoolerDoorCatalog) {
           throw new ApiError('Cooler Door preview handler is unavailable.', { status: 501 });
         }
-        return mockRepo.previewCoolerDoorCatalog();
+        return mockRepo.previewCoolerDoorCatalog(options);
       }
       return request<CoolerDoorPushResponse>('/api/push/cooler-door?dry_run=1', {
         method: 'POST',
+        body: options?.cloverIds ? JSON.stringify({ item_ids: options.cloverIds }) : undefined,
       });
     },
 
-    async pushCoolerDoor(): Promise<CoolerDoorPushResponse> {
-      if (config.useMockApi) {
-        if (!mockRepo.pushCoolerDoor) {
-          throw new ApiError('Cooler Door push handler is unavailable.', { status: 501 });
-        }
-        return mockRepo.pushCoolerDoor();
+    async pushCoolerDoor(options?: { cloverIds?: string[] }): Promise<CoolerDoorPushResponse> {
+      const result = config.useMockApi
+        ? await (async () => {
+            if (!mockRepo.pushCoolerDoor) {
+              throw new ApiError('Cooler Door push handler is unavailable.', { status: 501 });
+            }
+            return mockRepo.pushCoolerDoor(options);
+          })()
+        : await request<CoolerDoorPushResponse>('/api/push/cooler-door', {
+            method: 'POST',
+            body: options?.cloverIds ? JSON.stringify({ item_ids: options.cloverIds }) : undefined,
+          });
+
+      if (typeof window !== 'undefined') {
+        void import('./firestoreSync')
+          .then(({ saveFirestoreStoreSnapshot }) =>
+            saveFirestoreStoreSnapshot('cooler_door_push', {
+              publishedAt: result.publishedAt,
+              publishedCount: result.publishedCount,
+            })
+          )
+          .catch(() => {});
       }
-      return request<CoolerDoorPushResponse>('/api/push/cooler-door', {
-        method: 'POST',
-      });
+      return result;
     },
 
     async getLastCoolerDoorPush(): Promise<CoolerDoorPushResponse | null> {
@@ -990,8 +1022,134 @@ export function createApiClient(options: CreateApiClientOptions = {}) {
       return cloverService.createCategory(name);
     },
 
-    async syncCloverInventory(): Promise<CloverSyncInventoryResponse> {
-      return cloverService.pullInventory();
+    async syncCloverInventory(
+      pullOptions?: Partial<CloverPullOptions>
+    ): Promise<CloverSyncInventoryResponse> {
+      return cloverService.pullInventory(pullOptions);
+    },
+
+    async populateCatalogFromClover(
+      pulledItems: CanonicalItem[],
+      overridePrefs?: CloverSyncPreferences,
+      filteredOutCount = 0
+    ): Promise<CloverPopulateDatabaseResult> {
+      const prefs = overridePrefs ?? loadCloverSyncPreferences();
+      let result: CloverPopulateDatabaseResult;
+
+      if (config.useMockApi) {
+        if (!mockRepo.populateFromClover) {
+          throw new ApiError('Mock Clover populate handler is unavailable.', { status: 501 });
+        }
+        result = await mockRepo.populateFromClover(pulledItems, prefs, filteredOutCount);
+      } else {
+        const existing = await this.getAllItemsForMatching();
+        const existingIds = new Set(existing.map((i) => i.clover_id));
+        const res = await this.importData({
+          kind: 'inventory',
+          filename: `Clover_Live_Sync_${new Date().toISOString().slice(0, 10)}.json`,
+          sourceLabel: 'Clover REST API',
+          inventoryRows: pulledItems.map((item) => ({
+            decision:
+              prefs.syncMode === 'new_only' && existingIds.has(item.clover_id)
+                ? 'skip'
+                : existingIds.has(item.clover_id)
+                  ? 'update'
+                  : 'import',
+            matchedCloverId: existingIds.has(item.clover_id) ? item.clover_id : null,
+            item,
+          })),
+        });
+        result = {
+          mode: prefs.syncMode,
+          totalPulled: pulledItems.length,
+          filteredOutCount,
+          importedCount: res.importedCount,
+          updatedCount: res.updatedCount,
+          skippedCount: res.duplicatesSkipped,
+          removedSeedCount: 0,
+          syncedAt: new Date().toISOString(),
+        };
+      }
+
+      saveLastCloverPopulateMeta(result);
+      if (typeof window !== 'undefined') {
+        void this.syncCatalogToFirestore().catch(() => {});
+      }
+      return result;
+    },
+
+    async pullAndPopulateFromClover(overridePrefs?: CloverSyncPreferences): Promise<{
+      syncResponse: CloverSyncInventoryResponse;
+      populateResult: CloverPopulateDatabaseResult;
+    }> {
+      const prefs = overridePrefs ?? loadCloverSyncPreferences();
+      const syncResponse = await cloverService.pullInventory(prefs.pullOptions);
+      const populateResult = await this.populateCatalogFromClover(
+        syncResponse.items,
+        prefs,
+        syncResponse.filteredOutCount ?? 0
+      );
+      return { syncResponse, populateResult };
+    },
+
+    async normalizeCatalog(ids?: string[]): Promise<CatalogNormalizationResult> {
+      let result: CatalogNormalizationResult;
+
+      if (config.useMockApi) {
+        if (!mockRepo.normalizeCatalog) {
+          throw new ApiError('Catalog normalization handler is unavailable.', { status: 501 });
+        }
+        result = await mockRepo.normalizeCatalog(ids);
+      } else {
+        const allItems = await this.getAllItemsForMatching();
+        const targetSet = ids && ids.length > 0 ? new Set(ids) : null;
+        let totalChecked = 0;
+        let updatedCount = 0;
+        let namesNormalized = 0;
+        let categoriesStandardized = 0;
+        let packConfigsUpdated = 0;
+        let hi5Updated = 0;
+        let upcsCleaned = 0;
+
+        for (const item of allItems) {
+          if (targetSet && !targetSet.has(item.clover_id)) continue;
+          totalChecked += 1;
+          const { item: normalized, changed, changes } = normalizeCanonicalItem(item);
+          if (!changed) continue;
+          await this.patchItem(item.clover_id, {
+            normalized_name: normalized.normalized_name,
+            brand: normalized.brand,
+            category: normalized.category,
+            subcategory: normalized.subcategory,
+            upc: normalized.upc,
+            unit_size: normalized.unit_size,
+            sell_pack_qty: normalized.sell_pack_qty,
+            packs_per_case: normalized.packs_per_case,
+            hi5_eligible: normalized.hi5_eligible,
+            flags: normalized.flags,
+          });
+          updatedCount += 1;
+          if (changes.name) namesNormalized += 1;
+          if (changes.category) categoriesStandardized += 1;
+          if (changes.pack) packConfigsUpdated += 1;
+          if (changes.hi5) hi5Updated += 1;
+          if (changes.upc) upcsCleaned += 1;
+        }
+        result = {
+          totalChecked,
+          updatedCount,
+          namesNormalized,
+          categoriesStandardized,
+          packConfigsUpdated,
+          hi5Updated,
+          upcsCleaned,
+        };
+      }
+
+      if (result.updatedCount > 0 && typeof window !== 'undefined') {
+        void this.syncCatalogToFirestore().catch(() => {});
+      }
+      return result;
     },
 
     async createItemInClover(item: CanonicalItem): Promise<CloverPushItemResult> {
@@ -1000,7 +1158,7 @@ export function createApiClient(options: CreateApiClientOptions = {}) {
 
     async pushItemsToClover(
       items: CanonicalItem[],
-      options?: { syncStock?: boolean; createIfDraft?: boolean }
+      options?: Partial<CloverPushFieldOptions>
     ): Promise<CloverPushResponse> {
       return cloverService.pushItems(items, options);
     },

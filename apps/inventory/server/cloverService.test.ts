@@ -5,6 +5,7 @@ import {
   buildCloverItemUpdatePayload,
   CloverApiError,
   collectPaginatedCloverItems,
+  collectPaginatedCloverItemsWithStats,
   computeCloverRetryDelayMs,
   convertCloverTaxRateToPercent,
   executeCloverFetchWithRetry,
@@ -12,6 +13,9 @@ import {
   mapCloverItemToCanonical,
   maskMerchantId,
   resolveSafeCloverBaseUrl,
+  sanitizeCloverPullOptions,
+  sanitizeCloverPushOptions,
+  shouldIncludeRawCloverItem,
   shouldRetryCloverStatus,
   validateCloverV3ResourcePath,
 } from './cloverService.ts';
@@ -241,3 +245,106 @@ test('aggregateCloverOrdersToSales skips testMode orders and refunded lines and 
   assert.equal(result.salesRows[0].gross_sales, 34.99);
   assert.equal(result.salesRows[1].name, 'Kona Big Wave 12oz 6pk');
 });
+
+test('sanitizeCloverPullOptions and shouldIncludeRawCloverItem enforce hidden, zero-price, in-stock, and category filters', () => {
+  const opts = sanitizeCloverPullOptions({
+    includeHidden: false,
+    skipZeroPrice: true,
+    inStockOnly: true,
+    categoryNames: [' Beer ', 'Spirits', 'Beer'],
+    applyNormalization: true,
+    autoClassifyHi5: true,
+  });
+
+  assert.deepEqual(opts.categoryNames, ['Beer', 'Spirits']);
+
+  assert.equal(
+    shouldIncludeRawCloverItem(
+      { id: 'OK1', name: 'Kona 12oz', price: 1299, itemStock: { quantity: 5 }, categories: { elements: [{ name: 'Beer' }] } },
+      opts
+    ),
+    true
+  );
+  assert.equal(
+    shouldIncludeRawCloverItem(
+      { id: 'HID1', name: 'Hidden', price: 1299, hidden: true, itemStock: { quantity: 5 }, categories: { elements: [{ name: 'Beer' }] } },
+      opts
+    ),
+    false
+  );
+  assert.equal(
+    shouldIncludeRawCloverItem(
+      { id: 'ZERO1', name: 'Zero', price: 0, itemStock: { quantity: 5 }, categories: { elements: [{ name: 'Beer' }] } },
+      opts
+    ),
+    false
+  );
+  assert.equal(
+    shouldIncludeRawCloverItem(
+      { id: 'OOS1', name: 'Out of Stock', price: 1299, itemStock: { quantity: 0 }, categories: { elements: [{ name: 'Beer' }] } },
+      opts
+    ),
+    false
+  );
+  assert.equal(
+    shouldIncludeRawCloverItem(
+      { id: 'WRONG_CAT', name: 'Chips', price: 499, itemStock: { quantity: 10 }, categories: { elements: [{ name: 'Snacks' }] } },
+      opts
+    ),
+    false
+  );
+});
+
+test('sanitizeCloverPushOptions and buildCloverItemUpdatePayload honor selective push fields', () => {
+  const item = mapCloverItemToCanonical({
+    id: 'CLV555555',
+    name: 'heineken 12 oz 6pk',
+    code: '072890000100',
+    price: 1299,
+    cost: 890,
+    categories: { elements: [{ name: 'Beer' }] },
+  });
+
+  const pushOpts = sanitizeCloverPushOptions({
+    pushName: true,
+    pushPrice: false,
+    pushCost: false,
+    pushUpc: true,
+    syncStock: true,
+    createIfDraft: true,
+  });
+
+  assert.equal(pushOpts.syncStock, true);
+  assert.equal(pushOpts.createIfDraft, true);
+
+  const selectivePayload = buildCloverItemUpdatePayload(item, pushOpts);
+  assert.deepEqual(selectivePayload, {
+    name: 'Heineken 12oz 6pk',
+    code: '072890000100',
+  });
+});
+
+test('collectPaginatedCloverItemsWithStats counts filtered-out items and returns appliedOptions', async () => {
+  const res = await collectPaginatedCloverItemsWithStats(
+    async () => ({
+      elements: [
+        { id: 'P1', name: 'kona big wave 12 oz 6pk', price: 1399, itemStock: { quantity: 12 }, categories: { elements: [{ name: 'Beer' }] } },
+        { id: 'P2', name: 'zero price item', price: 0, itemStock: { quantity: 12 }, categories: { elements: [{ name: 'Beer' }] } },
+        { id: 'P3', name: 'hidden item', price: 999, hidden: true, itemStock: { quantity: 12 }, categories: { elements: [{ name: 'Beer' }] } },
+      ],
+    }),
+    {
+      pageSize: 10,
+      pageDelayMs: 0,
+      sleepFn: async () => {},
+      pullOptions: { skipZeroPrice: true, includeHidden: false },
+    }
+  );
+
+  assert.equal(res.items.length, 1);
+  assert.equal(res.filteredOutCount, 2);
+  assert.equal(res.appliedOptions.skipZeroPrice, true);
+  assert.equal(res.items[0].sell_pack_qty, 6);
+  assert.equal(res.items[0].packs_per_case, 4);
+});
+

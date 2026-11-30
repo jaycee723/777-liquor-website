@@ -1,8 +1,16 @@
-import type { CanonicalItem, SalesImportRow } from '../src/types/inventory.ts';
+import type {
+  CanonicalItem,
+  CloverPullOptions,
+  CloverPushFieldOptions,
+  SalesImportRow,
+} from '../src/types/inventory.ts';
 import {
   determineHi5Eligibility,
+  inferPackAndCaseConfig,
   normalizeItemName,
+  normalizeUnitSize,
   recomputeItemFlags,
+  standardizeCategory,
 } from '../src/utils/inventoryRules.ts';
 
 const ALLOWED_CLOVER_HOSTS = new Set([
@@ -131,85 +139,95 @@ export function getCloverRuntimeConfig(): {
   };
 }
 
-function mapRawCategory(rawCategoryName: string, normalizedName: string): {
-  category: string;
-  subcategory: string;
-} {
-  const raw = rawCategoryName.trim().toLowerCase();
-  const name = normalizedName.toLowerCase();
+export const DEFAULT_CLOVER_PULL_OPTIONS: CloverPullOptions = {
+  includeHidden: false,
+  skipZeroPrice: false,
+  inStockOnly: false,
+  categoryNames: [],
+  applyNormalization: true,
+  autoClassifyHi5: true,
+};
 
-  if (
-    raw.includes('rtd') ||
-    raw.includes('seltzer') ||
-    raw.includes('canned cocktail') ||
-    name.includes('high noon') ||
-    name.includes('cutwater') ||
-    name.includes('white claw') ||
-    name.includes('surfside')
-  ) {
-    return { category: 'RTD', subcategory: rawCategoryName.trim() || 'Canned Cocktail' };
+export const DEFAULT_CLOVER_PUSH_OPTIONS: CloverPushFieldOptions = {
+  pushName: true,
+  pushPrice: true,
+  pushCost: true,
+  pushUpc: true,
+  syncStock: false,
+  createIfDraft: false,
+};
+
+export function sanitizeCloverPullOptions(raw?: unknown): CloverPullOptions {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CLOVER_PULL_OPTIONS, categoryNames: [] };
   }
-  if (raw.includes('beer') || raw.includes('ale') || raw.includes('lager') || raw.includes('ipa')) {
-    return { category: 'Beer', subcategory: rawCategoryName.trim() || 'Beer' };
-  }
-  if (
-    raw.includes('spirit') ||
-    raw.includes('liquor') ||
-    raw.includes('vodka') ||
-    raw.includes('whisky') ||
-    raw.includes('whiskey') ||
-    raw.includes('tequila') ||
-    raw.includes('rum') ||
-    raw.includes('cognac')
-  ) {
-    return { category: 'Spirits', subcategory: rawCategoryName.trim() || 'Spirits' };
-  }
-  if (raw.includes('wine') || raw.includes('champagne') || raw.includes('sake')) {
-    return { category: 'Wine', subcategory: rawCategoryName.trim() || 'Wine' };
-  }
-  if (
-    raw.includes('non-alc') ||
-    raw.includes('soda') ||
-    raw.includes('juice') ||
-    raw.includes('water') ||
-    raw.includes('drink') ||
-    raw.includes('mixer')
-  ) {
-    return { category: 'Non-Alcoholic', subcategory: rawCategoryName.trim() || 'Beverage' };
-  }
-  if (raw.includes('snack') || raw.includes('grocery') || raw.includes('food')) {
-    return { category: 'Grocery', subcategory: rawCategoryName.trim() || 'Snacks' };
-  }
-  if (raw.includes('gift') || raw.includes('merch') || raw.includes('souvenir')) {
-    return { category: 'Gift', subcategory: rawCategoryName.trim() || 'Gift' };
-  }
+  const input = raw as Partial<CloverPullOptions>;
+  const categoryNames = Array.isArray(input.categoryNames)
+    ? Array.from(
+        new Set(
+          input.categoryNames
+            .filter((v): v is string => typeof v === 'string')
+            .map((v) => v.trim().slice(0, 80))
+            .filter(Boolean)
+        )
+      ).slice(0, 40)
+    : [];
 
   return {
-    category: rawCategoryName.trim() ? normalizeItemName(rawCategoryName) : 'Uncategorized',
-    subcategory: rawCategoryName.trim() ? normalizeItemName(rawCategoryName) : 'General',
+    includeHidden: Boolean(input.includeHidden),
+    skipZeroPrice: Boolean(input.skipZeroPrice),
+    inStockOnly: Boolean(input.inStockOnly),
+    categoryNames,
+    applyNormalization:
+      input.applyNormalization === undefined ? true : Boolean(input.applyNormalization),
+    autoClassifyHi5:
+      input.autoClassifyHi5 === undefined ? true : Boolean(input.autoClassifyHi5),
   };
 }
 
-function extractUnitSizeFromName(name: string): string {
-  const match = name.match(/\b(\d+(?:\.\d+)?)\s*(oz|mL|ml|L|g|lb)\b/i);
-  if (!match) return '';
-  const num = match[1];
-  const unit = match[2].toLowerCase();
-  if (unit === 'l') return `${num} L`;
-  if (unit === 'ml') return `${num}mL`;
-  return `${num}${unit}`;
+export function sanitizeCloverPushOptions(raw?: unknown): CloverPushFieldOptions {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CLOVER_PUSH_OPTIONS };
+  }
+  const input = raw as Partial<CloverPushFieldOptions>;
+  return {
+    pushName: input.pushName === undefined ? true : Boolean(input.pushName),
+    pushPrice: input.pushPrice === undefined ? true : Boolean(input.pushPrice),
+    pushCost: input.pushCost === undefined ? true : Boolean(input.pushCost),
+    pushUpc: input.pushUpc === undefined ? true : Boolean(input.pushUpc),
+    syncStock: Boolean(input.syncStock),
+    createIfDraft: Boolean(input.createIfDraft),
+  };
 }
 
-function extractSellPackQty(name: string): number | null {
-  const match = name.match(/\b(\d+)\s*(?:pk|pack)\b/i);
-  if (match) {
-    const qty = Number(match[1]);
-    return Number.isFinite(qty) && qty > 0 ? qty : null;
+export function shouldIncludeRawCloverItem(
+  raw: CloverRawItem,
+  options: CloverPullOptions = DEFAULT_CLOVER_PULL_OPTIONS
+): boolean {
+  const id = String(raw.id || '').trim();
+  if (!id || raw.deleted) return false;
+  if (!options.includeHidden && raw.hidden) return false;
+
+  const priceCents = typeof raw.price === 'number' && Number.isFinite(raw.price) ? raw.price : 0;
+  if (options.skipZeroPrice && !(priceCents > 0)) return false;
+
+  const qtyRaw = raw.itemStock?.quantity ?? raw.itemStock?.stockCount ?? 0;
+  const qty = Number.isFinite(qtyRaw) ? qtyRaw : 0;
+  if (options.inStockOnly && !(qty > 0)) return false;
+
+  if (options.categoryNames.length > 0) {
+    const allowed = new Set(options.categoryNames.map((c) => c.trim().toLowerCase()));
+    const itemCats = (raw.categories?.elements ?? [])
+      .map((c) => String(c.name || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (itemCats.length === 0) {
+      if (!allowed.has('uncategorized')) return false;
+    } else if (!itemCats.some((c) => allowed.has(c))) {
+      return false;
+    }
   }
-  if (/\b(?:750mL|1 L|1\.75 L|375mL|can|bottle)\b/i.test(name)) {
-    return 1;
-  }
-  return null;
+
+  return true;
 }
 
 /**
@@ -217,11 +235,20 @@ function extractSellPackQty(name: string): number | null {
  * applying Title Case + compact oz / spaced L normalization, HI-5 rules, and flags.
  * Never fabricates missing cost (0 or absent in Clover -> null).
  */
-export function mapCloverItemToCanonical(raw: CloverRawItem): CanonicalItem {
+export function mapCloverItemToCanonical(
+  raw: CloverRawItem,
+  rawPullOptions?: Partial<CloverPullOptions>
+): CanonicalItem {
+  const opts = sanitizeCloverPullOptions(rawPullOptions);
   const rawName = (raw.name || raw.alternateName || 'Unnamed Item').trim();
-  const normalizedName = normalizeItemName(rawName);
+  const normalizedName = opts.applyNormalization ? normalizeItemName(rawName) : rawName;
   const rawCatName = raw.categories?.elements?.[0]?.name || '';
-  const { category, subcategory } = mapRawCategory(rawCatName, normalizedName);
+  const { category, subcategory } = opts.applyNormalization
+    ? standardizeCategory(rawCatName, '', normalizedName)
+    : {
+        category: rawCatName.trim() || 'Uncategorized',
+        subcategory: rawCatName.trim() || 'General',
+      };
 
   const priceDollars =
     typeof raw.price === 'number' && Number.isFinite(raw.price) && raw.price > 0
@@ -237,9 +264,13 @@ export function mapCloverItemToCanonical(raw: CloverRawItem): CanonicalItem {
   const quantityRaw = raw.itemStock?.quantity ?? raw.itemStock?.stockCount ?? 0;
   const quantity = Number.isFinite(quantityRaw) ? Math.max(0, Math.round(quantityRaw)) : 0;
 
-  const unitSize = extractUnitSizeFromName(normalizedName);
-  const sellPackQty = extractSellPackQty(normalizedName);
-  const hi5 = determineHi5Eligibility(category, subcategory, normalizedName);
+  const unitSize = normalizeUnitSize('', normalizedName);
+  const packConfig = opts.applyNormalization
+    ? inferPackAndCaseConfig(normalizedName, unitSize, category)
+    : { sell_pack_qty: null, packs_per_case: null };
+  const hi5 = opts.autoClassifyHi5
+    ? determineHi5Eligibility(category, subcategory, normalizedName)
+    : 'Confirm';
 
   const firstTokens = normalizedName.split(/\s+/).slice(0, 2).join(' ');
   const needsReview = rawName !== normalizedName || category === 'Uncategorized';
@@ -257,8 +288,8 @@ export function mapCloverItemToCanonical(raw: CloverRawItem): CanonicalItem {
     cost_source: costDollars !== null ? 'Clover POS' : null,
     vendor: null,
     unit_size: unitSize,
-    sell_pack_qty: sellPackQty,
-    packs_per_case: null,
+    sell_pack_qty: packConfig.sell_pack_qty,
+    packs_per_case: packConfig.packs_per_case,
     hi5_eligible: hi5,
     logo_url: null,
     image_url: null,
@@ -274,26 +305,35 @@ export function mapCloverItemToCanonical(raw: CloverRawItem): CanonicalItem {
   return item;
 }
 
-/**
- * Builds the exact Clover REST v3 update/create payload to fix item name capitalization,
- * shelf price (cents), vendor cost (cents, only when known), and barcode/code.
- */
-export function buildCloverItemUpdatePayload(item: CanonicalItem): {
-  name: string;
-  price: number;
+export interface CloverItemUpdatePayload {
+  name?: string;
+  price?: number;
   cost?: number;
   code?: string;
-} {
-  const fixedName = normalizeItemName(item.normalized_name || item.name);
-  const payload: { name: string; price: number; cost?: number; code?: string } = {
-    name: fixedName.slice(0, 127),
-    price: Math.max(0, Math.round(item.price * 100)),
-  };
+}
 
-  if (item.cost !== null && Number.isFinite(item.cost) && item.cost > 0) {
+/**
+ * Builds the exact Clover REST v3 update/create payload honoring selective field push toggles:
+ * normalized name capitalization, shelf price (cents), vendor cost (cents, only when known), and UPC.
+ */
+export function buildCloverItemUpdatePayload(
+  item: CanonicalItem,
+  rawPushOptions?: Partial<CloverPushFieldOptions>
+): CloverItemUpdatePayload {
+  const opts = sanitizeCloverPushOptions(rawPushOptions);
+  const fixedName = normalizeItemName(item.normalized_name || item.name);
+  const payload: CloverItemUpdatePayload = {};
+
+  if (opts.pushName) {
+    payload.name = fixedName.slice(0, 127);
+  }
+  if (opts.pushPrice) {
+    payload.price = Math.max(0, Math.round(item.price * 100));
+  }
+  if (opts.pushCost && item.cost !== null && Number.isFinite(item.cost) && item.cost > 0) {
     payload.cost = Math.round(item.cost * 100);
   }
-  if (item.upc && item.upc.trim().length > 0) {
+  if (opts.pushUpc && item.upc && item.upc.trim().length > 0) {
     payload.code = item.upc.trim().slice(0, 64);
   }
 
@@ -664,22 +704,29 @@ export async function createCloverCategory(name: string): Promise<CloverCategory
   };
 }
 
-export async function collectPaginatedCloverItems(
+export async function collectPaginatedCloverItemsWithStats(
   fetchPage: (limit: number, offset: number) => Promise<{ elements?: CloverRawItem[] }>,
   options?: {
     pageSize?: number;
     maxPages?: number;
     pageDelayMs?: number;
     sleepFn?: (ms: number) => Promise<void>;
+    pullOptions?: Partial<CloverPullOptions>;
   }
-): Promise<CanonicalItem[]> {
+): Promise<{
+  items: CanonicalItem[];
+  filteredOutCount: number;
+  appliedOptions: CloverPullOptions;
+}> {
   const pageSize = options?.pageSize ?? 1000;
   const maxPages = options?.maxPages ?? 25;
   const pageDelayMs = options?.pageDelayMs ?? 180;
   const sleepImpl = options?.sleepFn ?? sleep;
+  const appliedOptions = sanitizeCloverPullOptions(options?.pullOptions);
 
   const seenIds = new Set<string>();
   const allRaw: CloverRawItem[] = [];
+  let filteredOutCount = 0;
 
   for (let page = 0; page < maxPages; page += 1) {
     if (page > 0 && pageDelayMs > 0) {
@@ -690,28 +737,57 @@ export async function collectPaginatedCloverItems(
     const batch = Array.isArray(data.elements) ? data.elements : [];
     for (const raw of batch) {
       const id = String(raw.id || '').trim();
-      if (!raw.deleted && id && !seenIds.has(id)) {
-        seenIds.add(id);
-        allRaw.push(raw);
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      if (raw.deleted) continue;
+      if (!shouldIncludeRawCloverItem(raw, appliedOptions)) {
+        filteredOutCount += 1;
+        continue;
       }
+      allRaw.push(raw);
     }
     if (batch.length < pageSize) break;
   }
 
-  return allRaw.map(mapCloverItemToCanonical);
+  return {
+    items: allRaw.map((raw) => mapCloverItemToCanonical(raw, appliedOptions)),
+    filteredOutCount,
+    appliedOptions,
+  };
 }
 
-export async function fetchCloverInventory(): Promise<{
+export async function collectPaginatedCloverItems(
+  fetchPage: (limit: number, offset: number) => Promise<{ elements?: CloverRawItem[] }>,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    pageDelayMs?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+    pullOptions?: Partial<CloverPullOptions>;
+  }
+): Promise<CanonicalItem[]> {
+  const { items } = await collectPaginatedCloverItemsWithStats(fetchPage, options);
+  return items;
+}
+
+export async function fetchCloverInventory(
+  rawPullOptions?: Partial<CloverPullOptions>
+): Promise<{
   items: CanonicalItem[];
   needsNameFixCount: number;
   missingCostCount: number;
+  filteredOutCount: number;
+  appliedOptions: CloverPullOptions;
   fetchedAt: string;
 }> {
-  const items = await collectPaginatedCloverItems((limit, offset) =>
-    cloverRequest<{ elements?: CloverRawItem[] }>(
-      `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
-    )
-  );
+  const { items, filteredOutCount, appliedOptions } =
+    await collectPaginatedCloverItemsWithStats(
+      (limit, offset) =>
+        cloverRequest<{ elements?: CloverRawItem[] }>(
+          `/items?expand=categories,itemStock&limit=${limit}&offset=${offset}`
+        ),
+      { pullOptions: rawPullOptions }
+    );
 
   const needsNameFixCount = items.filter((i) => i.name !== i.normalized_name).length;
   const missingCostCount = items.filter((i) => i.cost === null).length;
@@ -720,6 +796,8 @@ export async function fetchCloverInventory(): Promise<{
     items,
     needsNameFixCount,
     missingCostCount,
+    filteredOutCount,
+    appliedOptions,
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -727,11 +805,21 @@ export async function fetchCloverInventory(): Promise<{
 export async function createItemInClover(
   item: CanonicalItem
 ): Promise<CloverPushItemResult> {
-  const payload = buildCloverItemUpdatePayload(item);
+  const payload = buildCloverItemUpdatePayload(item, {
+    pushName: true,
+    pushPrice: true,
+    pushCost: true,
+    pushUpc: true,
+  });
+  const displayName = payload.name || normalizeItemName(item.normalized_name || item.name);
   try {
     const created = await cloverRequest<{ id: string; name?: string }>('/items', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        ...payload,
+        name: displayName.slice(0, 127),
+        price: payload.price ?? Math.max(0, Math.round(item.price * 100)),
+      }),
     });
 
     if (created.id && Number.isFinite(item.quantity) && item.quantity >= 0) {
@@ -744,14 +832,14 @@ export async function createItemInClover(
 
     return {
       clover_id: created.id,
-      normalized_name: created.name || payload.name,
+      normalized_name: created.name || displayName,
       ok: true,
       created: true,
     };
   } catch (err) {
     return {
       clover_id: item.clover_id,
-      normalized_name: payload.name,
+      normalized_name: displayName,
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to create item in Clover POS.',
     };
@@ -760,12 +848,13 @@ export async function createItemInClover(
 
 export async function pushItemsToClover(
   items: CanonicalItem[],
-  options?: { syncStock?: boolean; createIfDraft?: boolean }
+  rawPushOptions?: Partial<CloverPushFieldOptions>
 ): Promise<{
   updatedCount: number;
   failedCount: number;
   results: CloverPushItemResult[];
 }> {
+  const opts = sanitizeCloverPushOptions(rawPushOptions);
   const results: CloverPushItemResult[] = [];
   let updatedCount = 0;
   let failedCount = 0;
@@ -782,7 +871,7 @@ export async function pushItemsToClover(
     const isLocalDraft =
       id.startsWith('DRAFT-') || id.startsWith('IMP-') || id.startsWith('CLV-');
 
-    if (isLocalDraft && options?.createIfDraft) {
+    if (isLocalDraft && opts.createIfDraft) {
       const createdRes = await createItemInClover(item);
       if (createdRes.ok) updatedCount += 1;
       else failedCount += 1;
@@ -801,14 +890,18 @@ export async function pushItemsToClover(
       continue;
     }
 
+    const displayName = normalizeItemName(item.normalized_name || item.name);
     try {
-      const payload = buildCloverItemUpdatePayload(item);
-      await cloverRequest(`/items/${encodeURIComponent(id)}`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const payload = buildCloverItemUpdatePayload(item, opts);
+      const hasFieldUpdates = Object.keys(payload).length > 0;
+      if (hasFieldUpdates) {
+        await cloverRequest(`/items/${encodeURIComponent(id)}`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
 
-      if (options?.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
+      if (opts.syncStock && Number.isFinite(item.quantity) && item.quantity >= 0) {
         await sleep(120);
         await cloverRequest(`/item_stocks/${encodeURIComponent(id)}`, {
           method: 'POST',
@@ -819,14 +912,14 @@ export async function pushItemsToClover(
       updatedCount += 1;
       results.push({
         clover_id: id,
-        normalized_name: payload.name,
+        normalized_name: payload.name || displayName,
         ok: true,
       });
     } catch (err) {
       failedCount += 1;
       results.push({
         clover_id: id,
-        normalized_name: item.normalized_name,
+        normalized_name: displayName,
         ok: false,
         error: err instanceof Error ? err.message : 'Clover update failed.',
       });

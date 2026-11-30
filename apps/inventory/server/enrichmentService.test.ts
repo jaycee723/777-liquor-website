@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildDeterministicContextProposals,
   extractGroundingSearchQueries,
   extractOgImageUrlFromHtml,
   getEnrichmentConnectorsStatus,
@@ -119,4 +120,52 @@ test('extractGroundingSearchQueries deduplicates and cleans Google Search querie
     'Kona Big Wave 12oz 6pk Hawaii distributor',
     'Kona Big Wave 12oz 6pk price Honolulu',
   ]);
+});
+
+test('buildDeterministicContextProposals enforces Hawaii HI-5 rules and 11.5oz single-can case config', () => {
+  const alohaMaid = buildDeterministicContextProposals({
+    clover_id: 'AM-1',
+    name: 'ALOHA MAID PASSION ORANGE JUICE 11.5 OZ',
+    normalized_name: 'ALOHA MAID PASSION ORANGE JUICE 11.5 OZ',
+    brand: 'Aloha Maid',
+    category: 'Non-Alcoholic',
+    subcategory: 'Juice',
+    upc: '',
+    price: 1.89,
+    cost: null,
+    vendor: null,
+    unit_size: '',
+    sell_pack_qty: null,
+    packs_per_case: null,
+    hi5_eligible: 'No',
+    logo_url: null,
+    image_url: null,
+  });
+  assert.equal(alohaMaid.find((p) => p.field === 'normalized_name')?.proposedValue, 'Aloha Maid Passion Orange Juice 11.5oz');
+  assert.equal(alohaMaid.find((p) => p.field === 'unit_size')?.proposedValue, '11.5oz');
+  assert.equal(alohaMaid.find((p) => p.field === 'sell_pack_qty')?.proposedValue, 1);
+  assert.equal(alohaMaid.find((p) => p.field === 'packs_per_case')?.proposedValue, 24);
+  assert.equal(alohaMaid.find((p) => p.field === 'hi5_eligible')?.proposedValue, 'Yes');
+
+  const highNoon = buildDeterministicContextProposals({
+    clover_id: 'HN-1',
+    name: 'HIGH NOON WATERMELON 12OZ 8PK',
+    normalized_name: 'HIGH NOON WATERMELON 12OZ 8PK',
+    brand: 'High Noon',
+    category: 'RTD',
+    subcategory: 'Vodka Seltzer',
+    upc: '085000031520',
+    price: 19.99,
+    cost: null,
+    vendor: null,
+    unit_size: '',
+    sell_pack_qty: null,
+    packs_per_case: null,
+    hi5_eligible: 'No',
+    logo_url: null,
+    image_url: null,
+  });
+  assert.equal(highNoon.find((p) => p.field === 'hi5_eligible')?.proposedValue, 'Confirm');
+  assert.equal(highNoon.find((p) => p.field === 'sell_pack_qty')?.proposedValue, 8);
+  assert.equal(highNoon.find((p) => p.field === 'packs_per_case')?.proposedValue, 4);
 });
