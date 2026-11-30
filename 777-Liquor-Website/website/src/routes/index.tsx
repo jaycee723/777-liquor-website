@@ -1,11 +1,15 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogo } from "../components/brand-logo";
+import { InventoryManagementView } from "../components/InventoryManagementView";
 import { KegModal } from "../components/KegModal";
 import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
 import { StoreInfo } from "../components/StoreInfo";
+import catalogData from "../data/cooler-door-items.json";
+import { normalizeCategory, normalizeInventoryText, type InventoryItem } from "../lib/inventory";
 import { STORE } from "../lib/store-info";
+import { fetchFirestoreInventory } from "../services/inventory.service";
 import "../home-refresh.css";
 
 export const Route = createFileRoute("/")({
@@ -37,44 +41,78 @@ const trends = [
   },
 ] as const;
 
-const popularBrands = [
-  { name: "Heineken", category: "Import beer" },
-  { name: "Corona Extra", category: "Import beer" },
-  { name: "Modelo Especial", category: "Import beer" },
-  { name: "Coors Light", category: "Domestic beer" },
-  { name: "Coors Banquet", category: "Domestic beer" },
-  { name: "Bud Light", category: "Domestic beer" },
-  { name: "Budweiser", category: "Domestic beer" },
-  { name: "Michelob ULTRA", category: "Domestic beer" },
-  { name: "Miller Lite", category: "Domestic beer" },
-  { name: "Stella Artois", category: "Import beer" },
-  { name: "Guinness", category: "Import beer" },
-  { name: "Sapporo", category: "Import beer" },
-  { name: "Kona Brewing", category: "Hawaii beer" },
-  { name: "Maui Brewing", category: "Hawaii beer" },
-  { name: "White Claw", category: "Hard seltzer" },
-  { name: "Truly", category: "Hard seltzer" },
-  { name: "High Noon", category: "Ready-to-drink" },
-  { name: "Twisted Tea", category: "Ready-to-drink" },
-  { name: "Crown Royal", category: "Whisky" },
-  { name: "Tito's Handmade Vodka", category: "Vodka" },
-  { name: "Don Julio", category: "Tequila" },
-  { name: "Casamigos", category: "Tequila" },
-  { name: "Patrón", category: "Tequila" },
-  { name: "Jameson", category: "Irish whiskey" },
-  { name: "Fireball", category: "Whisky" },
-  { name: "Smirnoff Ice", category: "Ready-to-drink" },
-  { name: "Suntory -196", category: "Ready-to-drink" },
-  { name: "Surfside", category: "Ready-to-drink" },
-  { name: "Monaco Cocktails", category: "Ready-to-drink" },
-] as const;
+type FeaturedBrand = {
+  name: string;
+  category: string;
+};
+
+const INITIAL_INVENTORY_ITEMS: InventoryItem[] = (catalogData.items as InventoryItem[]).map(
+  (item) => ({
+    id: item.id,
+    name: item.name,
+    brand: item.brand,
+    category: normalizeCategory(item.category),
+    size: item.size,
+    price: item.price,
+  }),
+);
+
+function buildInventoryBrands(items: InventoryItem[]): FeaturedBrand[] {
+  const seen = new Map<string, FeaturedBrand>();
+  for (const item of items) {
+    const name = normalizeInventoryText(item.brand);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, {
+        name,
+        category: normalizeCategory(item.category),
+      });
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function isInventorySubdomain(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === "inventory.777liquor.com" || host.startsWith("inventory.");
+}
 
 function Home() {
+  if (isInventorySubdomain()) {
+    return <InventoryManagementView />;
+  }
+  return <StorefrontHome />;
+}
+
+function StorefrontHome() {
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>(INITIAL_INVENTORY_ITEMS);
   const [showKeg, setShowKeg] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
   const [motionPaused, setMotionPaused] = useState(false);
   const [brandIndex, setBrandIndex] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let active = true;
+    fetchFirestoreInventory()
+      .then((liveItems) => {
+        if (active && liveItems.length > 0) {
+          setInventoryItems(liveItems);
+        }
+      })
+      .catch(() => {
+        // Keep bundled inventory list on fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const popularBrands = useMemo(() => buildInventoryBrands(inventoryItems), [inventoryItems]);
+  const safeBrandIndex = popularBrands.length > 0 ? brandIndex % popularBrands.length : 0;
 
   const openKegModal = (opener: HTMLElement | null) => {
     openerRef.current = opener;
@@ -82,6 +120,7 @@ function Home() {
   };
 
   useEffect(() => {
+    if (popularBrands.length === 0) return;
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let timer: ReturnType<typeof setInterval> | undefined;
     const stop = () => {
@@ -105,7 +144,7 @@ function Home() {
       preference.removeEventListener("change", start);
       document.removeEventListener("visibilitychange", start);
     };
-  }, [motionPaused, carouselPaused]);
+  }, [motionPaused, carouselPaused, popularBrands.length]);
 
   return (
     <div className={"store-refresh" + (motionPaused ? " motion-paused" : "")}>
@@ -295,9 +334,9 @@ function Home() {
           >
             {popularBrands.map((brand, i) => (
               <article
-                className={"brand-slide" + (i === brandIndex ? " active" : "")}
+                className={"brand-slide" + (i === safeBrandIndex ? " active" : "")}
                 key={brand.name}
-                aria-hidden={i !== brandIndex}
+                aria-hidden={i !== safeBrandIndex}
               >
                 <div className="brand-meta">
                   <span>{brand.category}</span>
@@ -318,6 +357,7 @@ function Home() {
               className="slider-arrow prev"
               aria-label="Previous brand"
               onClick={() => {
+                if (popularBrands.length === 0) return;
                 setCarouselPaused(true);
                 setBrandIndex((index) => (index - 1 + popularBrands.length) % popularBrands.length);
               }}
@@ -329,6 +369,7 @@ function Home() {
               className="slider-arrow next"
               aria-label="Next brand"
               onClick={() => {
+                if (popularBrands.length === 0) return;
                 setCarouselPaused(true);
                 setBrandIndex((index) => (index + 1) % popularBrands.length);
               }}

@@ -66,6 +66,7 @@ service cloud.firestore {
           'category',
           'size',
           'price',
+          'upc',
           'description',
           'abv',
           'origin',
@@ -80,6 +81,7 @@ service cloud.firestore {
         data.category in ['Beer', 'RTD', 'Spirits', 'Wine', 'Beverages'] &&
         data.size is string && data.size.size() <= 40 &&
         (data.price is int || data.price is float) && data.price > 0 && data.price <= 10000 &&
+        (!('upc' in data) || (data.upc is string && data.upc.size() >= 8 && data.upc.size() <= 20 && data.upc.matches('^[0-9]{8,14}$'))) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
         (!('abv' in data) || (data.abv is string && data.abv.size() <= 20)) &&
         (!('origin' in data) || (data.origin is string && data.origin.size() <= 80)) &&
@@ -161,6 +163,7 @@ service cloud.firestore {
           'category',
           'size',
           'price',
+          'upc',
           'description',
           'abv',
           'origin',

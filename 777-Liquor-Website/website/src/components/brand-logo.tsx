@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PLACEHOLDER_LOGO, getBrandLogoSources, getDarkBackdropLogos } from "../lib/brand-logos";
+import { PLACEHOLDER_LOGO, getBrandLogoSources } from "../lib/brand-logos";
 
 type BrandLogoProps = {
   brand: string;
@@ -20,9 +20,8 @@ function brandInitials(brand: string): string {
 }
 
 /**
- * Displays a verified local alcohol brand logo from public/images/brands.
- * Automatically places dark-ink transparent logos on a crisp contrast plate
- * for Midnight Slate dark mode, while rendering light-ink (onDark) logos directly on slate.
+ * Displays a verified local alcohol brand logo from public/images/brands
+ * on a completely clear/transparent background so only the logo shows.
  */
 export function BrandLogo({
   brand,
@@ -32,13 +31,9 @@ export function BrandLogo({
 }: BrandLogoProps) {
   const [sources, setSources] = useState<string[]>([PLACEHOLDER_LOGO]);
   const [i, setI] = useState(0);
-  const [darkSet, setDarkSet] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let live = true;
-    getDarkBackdropLogos().then((d) => {
-      if (live) setDarkSet(d);
-    });
     getBrandLogoSources(brand).then((s) => {
       if (live) {
         setSources(s);
@@ -58,7 +53,7 @@ export function BrandLogo({
     if (!showFallbackBadge) return null;
     return (
       <div
-        className={`inline-flex items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900 text-xs font-semibold tracking-wider text-cyan-300 select-none ${className ?? ""}`}
+        className={`inline-flex items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900/60 text-xs font-semibold tracking-wider text-cyan-300 select-none ${className ?? ""}`}
         style={{ width: size, height: size }}
         aria-hidden="true"
       >
@@ -67,15 +62,9 @@ export function BrandLogo({
     );
   }
 
-  const isLightInk = darkSet.has(source);
-
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-xl p-2 transition-colors ${
-        isLightInk
-          ? "bg-slate-950/90 border border-slate-800"
-          : "bg-slate-100/95 border border-slate-300/60"
-      } ${className ?? ""}`}
+      className={`inline-flex items-center justify-center bg-transparent p-1 ${className ?? ""}`}
       style={{ minWidth: size, height: size }}
     >
       <img
@@ -85,7 +74,7 @@ export function BrandLogo({
         height={size}
         loading="lazy"
         referrerPolicy="no-referrer"
-        className="max-h-full max-w-full object-contain"
+        className="max-h-full max-w-full object-contain drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]"
         onError={next}
       />
     </span>

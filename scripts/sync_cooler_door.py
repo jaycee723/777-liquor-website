@@ -5,40 +5,45 @@ Translates the inventory spreadsheet filed in this repository (a Clover
 inventory export, .xlsx or .csv) into the JSON catalog the Cooler Door page
 renders:
 
+  * distinguishes the original vs updated spreadsheet via SHA-256 hash and
+    writes a full Added / Updated / Removed diff report,
+  * deduplicates by UPC + canonical (brand, core name, sorted size tokens) so
+    items never double up,
+  * strictly removes any items without a valid positive price,
   * keeps only alcoholic beverages and liquor (Beer, RTD, Spirits, Wine),
-  * keeps each item's name, brand, size, and price,
+  * normalizes text, brands, and sizes (Title Case, 11oz, 12pk 12oz, 750ml, 1 L),
+  * merges an optional UPC reference sheet (cooler-door-upc.xlsx / .csv or
+    --upc-file) and looks up missing container sizes by UPC via Open Food Facts,
   * resolves a brand logo for every item from the local brand logo index
-    (public/images/brands/brands.json + the overrides in
-    src/lib/brand-logos.ts), optionally fetching logos for new brands
-    online through the existing fetch_logos pipeline,
+    (public/images/brands/brands.json + src/lib/brand-logos.ts),
   * writes website/src/data/cooler-door-items.json.
 
-The output is regenerated from scratch on every run, so the page mirrors
-the spreadsheet exactly: add or remove rows in the sheet, push it, and the
-GitHub Action (.github/workflows/sync-cooler-door.yml) re-runs this script
-and commits the result — items removed from the sheet disappear from the
-page, new items appear.
-
 Usage:
-  python scripts/sync_cooler_door.py [--input PATH] [--output PATH]
-                                     [--fetch-missing] [--report-dir DIR]
+  python scripts/sync_cooler_door.py [--input PATH] [--upc-file PATH]
+                                     [--output PATH] [--fetch-missing]
+                                     [--lookup-upc] [--report-dir DIR]
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import time
 import unicodedata
+import urllib.parse
+import urllib.request
 from datetime import date
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = REPO_ROOT / "777-Liquor-Website" / "website"
-DEFAULT_INPUT = WEBSITE / "public" / "inventory" / "cooler-door-inventory.xlsx"
+INVENTORY_DIR = WEBSITE / "public" / "inventory"
+DEFAULT_INPUT = INVENTORY_DIR / "cooler-door-inventory.xlsx"
 DEFAULT_OUTPUT = WEBSITE / "src" / "data" / "cooler-door-items.json"
 BRANDS_JSON = WEBSITE / "public" / "images" / "brands" / "brands.json"
 BRANDS_DIR = WEBSITE / "public" / "images" / "brands"
@@ -59,7 +64,7 @@ NA_BRANDS = {"athletic brewing"}
 
 PRESERVE_UPPERCASE = {
     "IPA", "DIPA", "IIPA", "APA", "RTD", "ABV", "ULTRA", "PBR", "VMC",
-    "XXL", "MD", "VS", "VSOP", "XO", "USA", "HI", "OG", "BBL",
+    "XXL", "MD", "VS", "VSOP", "XO", "USA", "HI", "OG", "BBL", "UPC",
 }
 BRAND_CASING_OVERRIDES = {
     "michelob ultra": "Michelob ULTRA",
@@ -85,6 +90,10 @@ BRAND_CASING_OVERRIDES = {
     "vmc": "VMC",
     "xxl": "XXL",
     "md 20/20": "MD 20/20",
+    "don julio": "Don Julio",
+    "crown royal": "Crown Royal",
+    "kona brewing": "Kona Brewing",
+    "maui brewing": "Maui Brewing",
 }
 
 NAME_FIELDS = ["product name", "item name", "name", "product", "item", "title"]
@@ -92,14 +101,54 @@ BRAND_FIELDS = ["brand", "vendor", "manufacturer", "maker"]
 CATEGORY_FIELDS = ["category", "department", "type", "section", "group"]
 SIZE_FIELDS = ["size", "pack", "unit", "volume", "package"]
 PRICE_FIELDS = ["price", "retail price", "retail", "unit price", "amount", "cost"]
+UPC_FIELDS = ["upc", "barcode", "gtin", "ean", "product code", "item code", "sku"]
 DESCRIPTION_FIELDS = ["tasting notes", "product description", "notes", "details", "description"]
 ABV_FIELDS = ["abv", "alcohol %", "alc %", "alcohol", "proof"]
 ORIGIN_FIELDS = ["origin", "country", "region"]
 
+OPEN_FOOD_FACTS_API = "https://world.openfoodfacts.org/api/v2/product"
+USER_AGENT = "777LiquorInventorySync/2.0 (https://github.com/jaycee723/777_liquor_website)"
+
 
 # --------------------------------------------------------------------------
-# Normalization (Python port of src/lib/inventory.ts)
+# Normalization (Python mirror of src/lib/inventory.ts)
 # --------------------------------------------------------------------------
+
+def _pack_shorthand_repl(match: re.Match) -> str:
+    pack = match.group(1)
+    qty = match.group(2)
+    unit = match.group(3).lower()
+    if unit.startswith("l"):
+        return f"{pack}pk {qty} L"
+    if unit == "ml":
+        ml_val = float(qty)
+        if abs(ml_val - 355) <= 2:
+            return f"{pack}pk 12oz"
+        if abs(ml_val - 473) <= 2:
+            return f"{pack}pk 16oz"
+        if abs(ml_val - 330) <= 2:
+            return f"{pack}pk 11.2oz"
+        return f"{pack}pk {qty}ml"
+    return f"{pack}pk {qty}oz"
+
+
+def standardize_units(text: str) -> str:
+    s = str(text)
+    s = re.sub(
+        r"\b(\d{1,2})\s*(?:pk|pack|packs)?\s*[/x×]\s*(\d+(?:\.\d+)?)\s*(?:fl\.?\s*)?(oz|ml|l|liters?|litres?)\.?\b",
+        _pack_shorthand_repl,
+        s,
+        flags=re.I,
+    )
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*(?:fl\.?\s*)?oz\.?\b", r"\1oz", s, flags=re.I)
+    s = re.sub(r"\b1000\s*ml\.?\b", "1 L", s, flags=re.I)
+    s = re.sub(r"\b1750\s*ml\.?\b", "1.75 L", s, flags=re.I)
+    s = re.sub(r"\b1500\s*ml\.?\b", "1.5 L", s, flags=re.I)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*(?:liters?|litres?|ltrs?|l)\b", r"\1 L", s, flags=re.I)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*ml\.?\b", r"\1ml", s, flags=re.I)
+    s = re.sub(r"(\d+)\s*(?:-?\s*packs?|-?\s*pk\.?)\b", r"\1pk", s, flags=re.I)
+    return re.sub(r"\s+", " ", s).strip()
+
 
 def _capitalize_word(word: str) -> str:
     if not word:
@@ -127,17 +176,16 @@ def normalize_text(raw: str) -> str:
     override = BRAND_CASING_OVERRIDES.get(cleaned.lower())
     if override:
         return override
-    normalized = cleaned
-    normalized = re.sub(r"(\d+(?:\.\d+)?)\s*(?:fl\.?\s*)?oz\.?\b", r"\1oz", normalized, flags=re.I)
-    normalized = re.sub(r"(\d+(?:\.\d+)?)\s*(?:liters?|litres?|ltrs?|l)\b", r"\1 L", normalized, flags=re.I)
-    normalized = re.sub(r"(\d+(?:\.\d+)?)\s*ml\.?\b", r"\1ml", normalized, flags=re.I)
-    normalized = re.sub(r"(\d+)\s*(?:-?\s*packs?|-?\s*pk\.?)\b", r"\1pk", normalized, flags=re.I)
-    normalized = re.sub(r"\s+", " ", normalized).strip()
+    normalized = standardize_units(cleaned)
     words = []
     for word in normalized.split(" "):
         if not word:
             continue
-        if re.fullmatch(r"\d+(?:\.\d+)?(?:oz|ml|pk)", word) or word == "L" or re.fullmatch(r"-?\d+(?:\.\d+)?", word):
+        if (
+            re.fullmatch(r"\d+(?:\.\d+)?(?:oz|ml|pk)", word)
+            or word == "L"
+            or re.fullmatch(r"-?\d+(?:\.\d+)?", word)
+        ):
             words.append(word)
             continue
         bare = re.sub(r"[^a-zA-Z0-9]", "", word).upper()
@@ -154,21 +202,140 @@ def normalize_text(raw: str) -> str:
     return " ".join(words)
 
 
-def normalize_category(raw: str) -> str:
+def extract_size_from_text(raw: str) -> str:
+    if not raw or not str(raw).strip():
+        return ""
+    normalized = standardize_units(str(raw))
+    pack_m = re.search(r"\b(\d{1,2}pk)\b", normalized, flags=re.I)
+    liter_m = re.search(r"\b(\d+(?:\.\d+)?\s+L)\b", normalized)
+    oz_m = re.search(r"\b(\d+(?:\.\d+)?oz)\b", normalized, flags=re.I)
+    ml_m = re.search(r"\b(\d+(?:\.\d+)?ml)\b", normalized, flags=re.I)
+
+    parts: list[str] = []
+    if pack_m:
+        parts.append(pack_m.group(1).lower())
+    if oz_m:
+        parts.append(oz_m.group(1).lower())
+    elif liter_m:
+        parts.append(re.sub(r"\s+", " ", liter_m.group(1)))
+    elif ml_m:
+        parts.append(ml_m.group(1).lower())
+    return " ".join(parts).strip()
+
+
+def size_token_signature(text: str) -> list[str]:
+    norm = standardize_units(text).lower()
+    matches = re.findall(r"\b\d+(?:\.\d+)?(?:oz|ml|pk)\b|\b\d+(?:\.\d+)?\s+l\b", norm)
+    return sorted({re.sub(r"\s+", " ", m).strip() for m in matches})
+
+
+def name_already_has_size(name: str, size: str) -> bool:
+    if not size:
+        return True
+    if size.lower() in name.lower():
+        return True
+    size_tokens = size_token_signature(size)
+    if not size_tokens:
+        return False
+    name_tokens = set(size_token_signature(name))
+    return all(t in name_tokens for t in size_tokens)
+
+
+def normalize_upc(raw) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        if raw <= 0:
+            return None
+        s = str(int(round(raw)))
+    else:
+        s = str(raw).strip()
+        if not s:
+            return None
+        if re.fullmatch(r"\d+(?:\.\d+)?e[+-]?\d+", s, flags=re.I):
+            try:
+                val = float(s)
+                if val > 0:
+                    s = str(int(round(val)))
+            except ValueError:
+                return None
+        else:
+            s = re.sub(r"\.0+$", "", s)
+    digits = re.sub(r"\D", "", s)
+    return digits if 8 <= len(digits) <= 14 else None
+
+
+def canonical_upc_key(upc: str | None) -> str | None:
+    if not upc:
+        return None
+    trimmed = upc.lstrip("0")
+    return trimmed if len(trimmed) >= 6 else None
+
+
+def canonical_item_key(brand: str, name: str, size: str) -> str:
+    def ascii_lower(val: str) -> str:
+        nfd = unicodedata.normalize("NFD", val.lower())
+        stripped = "".join(ch for ch in nfd if not unicodedata.combining(ch))
+        return re.sub(r"[^a-z0-9]+", " ", stripped).strip()
+
+    norm_brand = ascii_lower(normalize_text(brand))
+    tokens = size_token_signature(f"{name} {size}")
+    core = standardize_units(name).lower()
+    core = re.sub(r"\b\d+(?:\.\d+)?(?:oz|ml|pk)\b", " ", core)
+    core = re.sub(r"\b\d+(?:\.\d+)?\s+l\b", " ", core)
+    core = ascii_lower(core)
+    if norm_brand and core.startswith(norm_brand + " "):
+        core = core[len(norm_brand):].strip()
+    parts = [p for p in (norm_brand, core, " ".join(tokens)) if p]
+    return "|".join(parts)
+
+
+def normalize_category(raw: str, context_hint: str = "") -> str:
+    def classify(text: str) -> str | None:
+        if not text:
+            return None
+        if (
+            text == "rtd"
+            or any(
+                k in text
+                for k in (
+                    "ready", "seltzer", "cocktail", "twisted tea", "white claw",
+                    "high noon", "buzzballz", "truly", "cutwater", "sun cruiser",
+                    "nutrl", "-196",
+                )
+            )
+        ):
+            return "RTD"
+        if any(k in text for k in ("beer", "lager", "ale", "ipa", "pilsner", "stout", "hefeweizen", "cider", "draft")):
+            return "Beer"
+        if any(
+            k in text
+            for k in (
+                "spirit", "liquor", "vodka", "tequila", "mezcal", "whisk",
+                "bourbon", "scotch", "rum", "gin", "cognac", "brandy", "liqueur", "soju",
+            )
+        ):
+            return "Spirits"
+        if any(
+            k in text
+            for k in (
+                "wine", "champagne", "prosecco", "sake", "cabernet",
+                "chardonnay", "pinot", "sauvignon", "moscato", "merlot", "rosé",
+            )
+        ):
+            return "Wine"
+        if any(k in text for k in ("beverage", "mixer", "soda", "water", "non-alc")):
+            return "Beverages"
+        return None
+
     cleaned = str(raw).strip().lower()
-    if not cleaned:
-        return "Beverages"
-    if cleaned == "rtd" or "ready" in cleaned or "seltzer" in cleaned or "cocktail" in cleaned:
-        return "RTD"
-    if any(k in cleaned for k in ("beer", "lager", "ale", "ipa", "cider")):
-        return "Beer"
-    if any(k in cleaned for k in ("spirit", "liquor", "vodka", "tequila", "whisk", "rum", "gin", "bourbon")):
-        return "Spirits"
-    if any(k in cleaned for k in ("wine", "champagne", "prosecco", "sake")):
-        return "Wine"
-    if any(k in cleaned for k in ("beverage", "mixer", "soda", "water", "non-alc")):
-        return "Beverages"
-    return normalize_text(raw)
+    res = classify(cleaned)
+    if res:
+        return res
+    hint_res = classify(str(context_hint).strip().lower())
+    if hint_res:
+        return hint_res
+    return normalize_text(raw) if cleaned else "Beverages"
 
 
 def parse_price(raw) -> float | None:
@@ -176,7 +343,12 @@ def parse_price(raw) -> float | None:
         value = float(raw)
         return round(value, 2) if value > 0 else None
     if isinstance(raw, str):
-        cleaned = re.sub(r"[$,\s]", "", raw)
+        trimmed = raw.strip()
+        if not trimmed or re.fullmatch(r"(?:n/?a|tbd|none|null|-+|market)", trimmed, flags=re.I):
+            return None
+        cleaned = re.sub(r"[$,\s]", "", trimmed)
+        if not re.fullmatch(r"\d+(?:\.\d{1,4})?", cleaned):
+            return None
         try:
             value = float(cleaned)
         except ValueError:
@@ -196,6 +368,72 @@ def pick_field(row: dict, candidates: list[str]):
             if cand in key and value is not None and str(value).strip() != "":
                 return value
     return None
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+# --------------------------------------------------------------------------
+# UPC Sizing Lookup (Open Food Facts + local JSON cache)
+# --------------------------------------------------------------------------
+
+def load_upc_cache(cache_path: Path) -> dict[str, dict]:
+    if cache_path.exists():
+        try:
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_upc_cache(cache_path: Path, cache: dict[str, dict]) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def lookup_size_by_upc(upc: str, cache: dict[str, dict]) -> str:
+    if upc in cache:
+        return cache[upc].get("size", "")
+
+    candidates = [upc]
+    if len(upc) == 12:
+        candidates.append("0" + upc)
+    elif len(upc) == 13 and upc.startswith("0"):
+        candidates.append(upc[1:])
+
+    for code in candidates:
+        url = (
+            f"{OPEN_FOOD_FACTS_API}/{urllib.parse.quote(code)}.json"
+            "?fields=product_name,brands,quantity,packaging,product_quantity,product_quantity_unit"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if payload.get("status") == 1 and isinstance(payload.get("product"), dict):
+                prod = payload["product"]
+                size = extract_size_from_text(str(prod.get("quantity") or ""))
+                if not size and prod.get("product_quantity") and prod.get("product_quantity_unit"):
+                    size = extract_size_from_text(f"{prod['product_quantity']} {prod['product_quantity_unit']}")
+                if not size:
+                    size = extract_size_from_text(f"{prod.get('product_name') or ''} {prod.get('packaging') or ''}")
+                norm_size = normalize_text(size) if size else ""
+                cache[upc] = {
+                    "found": bool(norm_size),
+                    "size": norm_size,
+                    "productName": normalize_text(str(prod.get("product_name") or "")),
+                }
+                time.sleep(0.15)
+                return norm_size
+        except Exception:
+            continue
+
+    cache[upc] = {"found": False, "size": ""}
+    time.sleep(0.1)
+    return ""
 
 
 # --------------------------------------------------------------------------
@@ -226,11 +464,7 @@ def _parse_ts_record(text: str, record_name: str) -> dict[str, str]:
 def load_logo_resolver():
     ts_text = BRAND_LOGOS_TS.read_text(encoding="utf-8")
     aliases = _parse_ts_record(ts_text, "BRAND_SLUG_ALIASES")
-    overrides_raw = _parse_ts_record(ts_text, "LOCAL_LOGO_OVERRIDES")
-    overrides = {}
-    for slug, value in overrides_raw.items():
-        # Values are either bare filenames (from `.../file` templates) or paths.
-        overrides[slug] = value if "/" in value else value
+    overrides = _parse_ts_record(ts_text, "LOCAL_LOGO_OVERRIDES")
     index = json.loads(BRANDS_JSON.read_text(encoding="utf-8"))
     by_slug: dict[str, str] = {}
     by_brand: dict[str, str] = {}
@@ -255,11 +489,13 @@ def resolve_logo(brand: str, aliases, overrides, by_slug, by_brand) -> str | Non
         candidates.append(by_slug[raw_slug])
     if brand.lower() in by_brand:
         candidates.append(by_brand[brand.lower()])
-    # Prefix matches, mirroring getBrandLogoSources.
     for entry_slug, logo in by_slug.items():
-        if raw_slug.startswith(entry_slug + "-") or slug.startswith(entry_slug + "-") or entry_slug.startswith(slug + "-"):
+        if (
+            raw_slug.startswith(entry_slug + "-")
+            or slug.startswith(entry_slug + "-")
+            or entry_slug.startswith(slug + "-")
+        ):
             candidates.append(logo)
-    # Dash-insensitive match (e.g. brand "La Marca" vs index slug "lamarca").
     squashed = slug.replace("-", "")
     for entry_slug, logo in by_slug.items():
         if entry_slug.replace("-", "") == squashed:
@@ -297,6 +533,28 @@ def read_rows(path: Path) -> list[dict]:
         if out:
             return out
     return []
+
+
+def load_upc_reference_map(upc_path: Path | None) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    by_canon: dict[str, tuple[str, str]] = {}
+    by_simple: dict[str, tuple[str, str]] = {}
+    if not upc_path or not upc_path.exists():
+        return by_canon, by_simple
+    for row in read_rows(upc_path):
+        upc = normalize_upc(pick_field(row, UPC_FIELDS))
+        raw_name = str(pick_field(row, NAME_FIELDS) or pick_field(row, ["description"]) or "").strip()
+        if not upc or not raw_name:
+            continue
+        raw_brand = str(pick_field(row, BRAND_FIELDS) or "").strip()
+        raw_size = str(pick_field(row, SIZE_FIELDS) or "").strip()
+        norm_name = normalize_text(raw_name)
+        norm_brand = normalize_text(raw_brand) if raw_brand else " ".join(norm_name.split(" ")[:2])
+        norm_size = normalize_text(raw_size) if raw_size else normalize_text(extract_size_from_text(raw_name))
+        key = canonical_item_key(norm_brand, norm_name, norm_size)
+        simple = re.sub(r"[^a-z0-9]+", " ", norm_name.lower()).strip()
+        by_canon[key] = (upc, norm_size)
+        by_simple[simple] = (upc, norm_size)
+    return by_canon, by_simple
 
 
 def load_known_brands() -> list[str]:
@@ -349,9 +607,19 @@ def fetch_missing_logos(missing: dict[str, str]) -> None:
         print(f"Added to brand_list.csv for logo fetch: {', '.join(appended)}")
     print("Running logo fetch pipeline (scripts/run_fetch.py)…")
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "run_fetch.py"),
-         str(BRAND_LIST_CSV), "--category", "all", "--limit", "0"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=3300,
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "run_fetch.py"),
+            str(BRAND_LIST_CSV),
+            "--category",
+            "all",
+            "--limit",
+            "0",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=3300,
     )
     tail = "\n".join((result.stdout or "").splitlines()[-15:])
     print(tail)
@@ -367,59 +635,143 @@ def fetch_missing_logos(missing: dict[str, str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
+    parser.add_argument(
+        "--upc-file",
+        type=Path,
+        default=None,
+        help="Optional supplemental spreadsheet (.xlsx/.csv) containing UPC codes.",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
-    parser.add_argument("--fetch-missing", action="store_true",
-                        help="Search online for logos for brands that have none yet.")
+    parser.add_argument(
+        "--fetch-missing",
+        action="store_true",
+        help="Search online for logos for brands that have none yet.",
+    )
+    parser.add_argument(
+        "--lookup-upc",
+        action="store_true",
+        help="Look up missing container sizes by UPC via Open Food Facts.",
+    )
     args = parser.parse_args()
 
     input_path = args.input if args.input.is_absolute() else REPO_ROOT / args.input
     if not input_path.exists():
         sys.exit(f"Inventory spreadsheet not found: {input_path}")
 
+    # Auto-detect optional supplemental UPC file in public/inventory/
+    upc_path: Path | None = None
+    if args.upc_file:
+        upc_path = args.upc_file if args.upc_file.is_absolute() else REPO_ROOT / args.upc_file
+    else:
+        for cand in (INVENTORY_DIR / "cooler-door-upc.xlsx", INVENTORY_DIR / "cooler-door-upc.csv"):
+            if cand.exists():
+                upc_path = cand
+                break
+
+    source_hash = file_sha256(input_path)
+    upc_hash = file_sha256(upc_path) if upc_path and upc_path.exists() else None
+
     rows = read_rows(input_path)
+    upc_by_canon, upc_by_simple = load_upc_reference_map(upc_path)
     aliases, overrides, by_slug, by_brand = load_logo_resolver()
     known_brands = load_known_brands()
 
-    existing_meta: dict[str, dict] = {}
+    prev_source_hash: str | None = None
+    prev_items: list[dict] = []
+    existing_by_id: dict[str, dict] = {}
+    existing_by_canon: dict[str, dict] = {}
+    existing_by_upc: dict[str, dict] = {}
     if args.output.exists():
         try:
             prev_catalog = json.loads(args.output.read_text(encoding="utf-8"))
-            for prev_item in prev_catalog.get("items", []):
+            prev_source_hash = prev_catalog.get("sourceHash")
+            prev_items = prev_catalog.get("items", [])
+            for prev_item in prev_items:
                 if isinstance(prev_item, dict) and prev_item.get("id"):
-                    existing_meta[prev_item["id"]] = prev_item
+                    existing_by_id[prev_item["id"]] = prev_item
+                    ck = canonical_item_key(
+                        prev_item.get("brand", ""),
+                        prev_item.get("name", ""),
+                        prev_item.get("size", ""),
+                    )
+                    existing_by_canon[ck] = prev_item
+                    uk = canonical_upc_key(prev_item.get("upc"))
+                    if uk:
+                        existing_by_upc[uk] = prev_item
         except Exception:
             pass
 
-    items = []
+    upc_cache_path = args.report_dir / "upc-cache.json"
+    upc_cache = load_upc_cache(upc_cache_path) if args.lookup_upc else {}
+    upc_sizes_resolved = 0
+
+    items: list[dict] = []
+    idx_by_upc: dict[str, int] = {}
+    idx_by_canon: dict[str, int] = {}
+    idx_by_id: dict[str, int] = {}
+
     dropped = {"no-name-or-price": 0, "non-alcohol": 0, "duplicate": 0}
-    seen_ids = set()
-    for row in rows:
+    dropped_no_price_list: list[dict] = []
+    deduplicated_list: list[dict] = []
+
+    for row_num, row in enumerate(rows, start=2):
         raw_name = str(pick_field(row, NAME_FIELDS) or pick_field(row, ["description"]) or "").strip()
-        price = parse_price(pick_field(row, PRICE_FIELDS))
+        raw_price_val = pick_field(row, PRICE_FIELDS)
+        price = parse_price(raw_price_val)
         if not raw_name or price is None:
             dropped["no-name-or-price"] += 1
+            if raw_name:
+                dropped_no_price_list.append({
+                    "row": row_num,
+                    "name": normalize_text(raw_name),
+                    "rawPrice": "" if raw_price_val is None else str(raw_price_val).strip(),
+                })
             continue
+
         raw_brand = str(pick_field(row, BRAND_FIELDS) or "").strip()
         raw_category = str(pick_field(row, CATEGORY_FIELDS) or "").strip()
         raw_size = str(pick_field(row, SIZE_FIELDS) or "").strip()
+        raw_upc = pick_field(row, UPC_FIELDS)
         raw_description = str(pick_field(row, DESCRIPTION_FIELDS) or "").strip()
         raw_abv = str(pick_field(row, ABV_FIELDS) or "").strip()
         raw_origin = str(pick_field(row, ORIGIN_FIELDS) or "").strip()
 
+        upc = normalize_upc(raw_upc)
         size = normalize_text(raw_size) if raw_size else ""
+        if not size:
+            extracted = extract_size_from_text(raw_name)
+            if extracted:
+                size = normalize_text(extracted)
+
         name = normalize_text(raw_name)
-        if size and size.lower() not in name.lower():
-            name = f"{name} {size}"
         brand = normalize_text(raw_brand) if raw_brand else derive_brand(name, known_brands)
-        category = normalize_category(raw_category)
+
+        # Merge supplemental UPC sheet if present
+        if not upc and (upc_by_canon or upc_by_simple):
+            ck_probe = canonical_item_key(brand, name, size)
+            simple_probe = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+            ref_match = upc_by_canon.get(ck_probe) or upc_by_simple.get(simple_probe)
+            if ref_match:
+                upc = ref_match[0]
+                if not size and ref_match[1]:
+                    size = ref_match[1]
+
+        # Look up missing size via UPC if enabled
+        if upc and not size and args.lookup_upc:
+            found_size = lookup_size_by_upc(upc, upc_cache)
+            if found_size:
+                size = found_size
+                upc_sizes_resolved += 1
+
+        if size and not name_already_has_size(name, size):
+            name = f"{name} {size}"
+
+        category = normalize_category(raw_category, f"{name} {brand}")
 
         haystack = f"{name} {brand}".lower()
         is_na = any(marker in haystack for marker in NA_NAME_MARKERS) or brand.lower() in NA_BRANDS
         if is_na or category not in ALCOHOL_CATEGORIES:
-            # A Clover export holds the whole store; keep an uncategorized or
-            # generically categorized row only when its brand is a known
-            # alcohol brand from the logo index / brand list.
             known = brand.lower() in {b.lower() for b in known_brands}
             if is_na or not known or category == "Beverages":
                 dropped["non-alcohol"] += 1
@@ -427,12 +779,28 @@ def main() -> int:
             category = "Beer" if category not in ALCOHOL_CATEGORIES else category
 
         item_id = re.sub(r"[^a-z0-9]+", "-", f"{brand}-{name}".lower()).strip("-")
-        if item_id in seen_ids:
-            dropped["duplicate"] += 1
-            continue
-        seen_ids.add(item_id)
+        uk = canonical_upc_key(upc)
+        ck = canonical_item_key(brand, name, size)
 
-        prev = existing_meta.get(item_id, {})
+        # Multi-key deduplication (prevent doubling up)
+        existing_idx = None
+        dup_reason = None
+        if uk and uk in idx_by_upc:
+            existing_idx = idx_by_upc[uk]
+            dup_reason = "upc"
+        elif ck in idx_by_canon:
+            existing_idx = idx_by_canon[ck]
+            dup_reason = "item-match"
+        elif item_id in idx_by_id:
+            existing_idx = idx_by_id[item_id]
+            dup_reason = "id"
+
+        prev = (
+            (existing_by_upc.get(uk) if uk else None)
+            or existing_by_canon.get(ck)
+            or existing_by_id.get(item_id)
+            or {}
+        )
         description = (
             raw_description
             if raw_description and raw_description.lower() != raw_name.lower()
@@ -441,8 +809,8 @@ def main() -> int:
         abv = raw_abv or prev.get("abv")
         origin = normalize_text(raw_origin) if raw_origin else prev.get("origin")
 
-        item_entry = {
-            "id": item_id,
+        item_entry: dict = {
+            "id": prev.get("id") or item_id,
             "name": name,
             "brand": brand,
             "category": category,
@@ -450,13 +818,47 @@ def main() -> int:
             "price": price,
             "logo": resolve_logo(brand, aliases, overrides, by_slug, by_brand),
         }
+        if upc or prev.get("upc"):
+            item_entry["upc"] = upc or prev.get("upc")
         if abv:
             item_entry["abv"] = abv
         if origin:
             item_entry["origin"] = origin
         if description:
             item_entry["description"] = description
+
+        if existing_idx is not None:
+            dropped["duplicate"] += 1
+            kept = items[existing_idx]
+            deduplicated_list.append({
+                "row": row_num,
+                "kept": kept["name"],
+                "duplicate": item_entry["name"],
+                "reason": dup_reason,
+            })
+            # Merge richer fields & latest valid price without creating a duplicate
+            merged = dict(kept)
+            merged["price"] = item_entry["price"]
+            for field in ("size", "upc", "abv", "origin", "description", "logo"):
+                if not merged.get(field) and item_entry.get(field):
+                    merged[field] = item_entry[field]
+            items[existing_idx] = merged
+            m_uk = canonical_upc_key(merged.get("upc"))
+            if m_uk:
+                idx_by_upc[m_uk] = existing_idx
+            idx_by_canon[canonical_item_key(merged["brand"], merged["name"], merged.get("size", ""))] = existing_idx
+            idx_by_id[merged["id"]] = existing_idx
+            continue
+
+        next_idx = len(items)
         items.append(item_entry)
+        if uk:
+            idx_by_upc[uk] = next_idx
+        idx_by_canon[ck] = next_idx
+        idx_by_id[item_entry["id"]] = next_idx
+
+    if args.lookup_upc and upc_cache:
+        save_upc_cache(upc_cache_path, upc_cache)
 
     missing: dict[str, str] = {}
     for item in items:
@@ -474,8 +876,32 @@ def main() -> int:
     order = {cat: idx for idx, cat in enumerate(ALCOHOL_CATEGORIES)}
     items.sort(key=lambda i: (order.get(i["category"], 99), i["name"].lower()))
 
+    # Compute Original vs Updated diff report
+    prev_by_id = {p["id"]: p for p in prev_items if isinstance(p, dict) and p.get("id")}
+    next_by_id = {i["id"]: i for i in items}
+    added_items = [i["name"] for i in items if i["id"] not in prev_by_id]
+    removed_items = [p["name"] for p in prev_items if isinstance(p, dict) and p.get("id") and p["id"] not in next_by_id]
+    updated_items = []
+    for item in items:
+        old = prev_by_id.get(item["id"])
+        if not old:
+            continue
+        diffs = []
+        if abs(float(old.get("price", 0)) - float(item["price"])) >= 0.005:
+            diffs.append(f"price ${float(old.get('price', 0)):.2f} -> ${item['price']:.2f}")
+        if (old.get("size") or "") != (item.get("size") or ""):
+            diffs.append(f"size '{old.get('size', '')}' -> '{item.get('size', '')}'")
+        if (old.get("name") or "") != (item.get("name") or ""):
+            diffs.append(f"name '{old.get('name', '')}' -> '{item.get('name', '')}'")
+        if diffs:
+            updated_items.append({"name": item["name"], "changes": diffs})
+
+    same_file = bool(prev_source_hash and prev_source_hash == source_hash and not added_items and not updated_items and not removed_items)
+
     catalog = {
         "sourceFile": input_path.name,
+        "sourceHash": source_hash,
+        **({"upcFile": upc_path.name, "upcHash": upc_hash} if upc_path and upc_hash else {}),
         "generatedAt": date.today().strftime("%B %d, %Y"),
         "itemCount": len(items),
         "items": items,
@@ -490,12 +916,40 @@ def main() -> int:
         for brand, category in sorted(missing.items()):
             writer.writerow([brand, category])
 
+    diff_report = {
+        "sourceFile": input_path.name,
+        "sourceHash": source_hash,
+        "previousSourceHash": prev_source_hash,
+        "sameAsOriginal": same_file,
+        "upcFile": upc_path.name if upc_path else None,
+        "upcSizesResolved": upc_sizes_resolved,
+        "addedCount": len(added_items),
+        "updatedCount": len(updated_items),
+        "removedCount": len(removed_items),
+        "droppedNoPriceCount": len(dropped_no_price_list),
+        "duplicatesMergedCount": len(deduplicated_list),
+        "added": added_items,
+        "updated": updated_items,
+        "removed": removed_items,
+        "droppedNoPrice": dropped_no_price_list,
+        "duplicatesMerged": deduplicated_list,
+    }
+    (args.report_dir / "diff-report.json").write_text(
+        json.dumps(diff_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
     resolved = sum(1 for i in items if i["logo"])
     counts = {c: sum(1 for i in items if i["category"] == c) for c in ALCOHOL_CATEGORIES}
-    print(f"Read {len(rows)} rows from {input_path.name}")
-    print(f"Kept {len(items)} alcoholic beverage / liquor items "
-          f"({', '.join(f'{c}: {n}' for c, n in counts.items())})")
-    print(f"Dropped: {dropped}")
+    print(f"Read {len(rows)} rows from {input_path.name} (hash={source_hash})")
+    print(
+        f"File comparison: {'SAME AS ORIGINAL' if same_file else 'UPDATED'} "
+        f"(+{len(added_items)} added, {len(updated_items)} updated, -{len(removed_items)} removed)"
+    )
+    print(
+        f"Kept {len(items)} alcoholic beverage / liquor items "
+        f"({', '.join(f'{c}: {n}' for c, n in counts.items())})"
+    )
+    print(f"Dropped: {dropped} | UPC sizes resolved: {upc_sizes_resolved}")
     print(f"Logos resolved: {resolved}/{len(items)}; missing: {sorted(missing) or 'none'}")
     print(f"Wrote {args.output}")
     return 0

@@ -32,6 +32,13 @@
           "type": "number",
           "description": "Retail price in USD."
         },
+        "upc": {
+          "type": "string",
+          "description": "Optional digits-only UPC/GTIN barcode used for deduplication and container size lookup.",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^[0-9]{8,14}$"
+        },
         "description": {
           "type": "string",
           "description": "Optional tasting notes or product description.",

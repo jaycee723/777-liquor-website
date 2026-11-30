@@ -38,11 +38,42 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
   });
 }
 
+function resolveRequestHostname(request: Request): string {
+  const rawHost =
+    request.headers.get("x-forwarded-host") ??
+    request.headers.get("host") ??
+    new URL(request.url).hostname;
+  return rawHost.split(",")[0].trim().split(":")[0].toLowerCase();
+}
+
+function maybeRewriteInventorySubdomain(request: Request): Request {
+  const hostname = resolveRequestHostname(request);
+  const isInventoryHost =
+    hostname === "inventory.777liquor.com" || hostname.startsWith("inventory.");
+  if (!isInventoryHost) return request;
+
+  const url = new URL(request.url);
+  if (url.pathname !== "/" && url.pathname !== "/index.html") {
+    return request;
+  }
+
+  url.pathname = "/inventory-management";
+  const init: RequestInit = {
+    method: request.method,
+    headers: request.headers,
+  };
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    init.body = request.body;
+  }
+  return new Request(url.toString(), init);
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const routedRequest = maybeRewriteInventorySubdomain(request);
+      const response = await handler.fetch(routedRequest, env, ctx);
       return applySecurityHeaders(await normalizeCatastrophicSsrResponse(response));
     } catch (error) {
       console.error(error);

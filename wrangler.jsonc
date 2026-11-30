@@ -21,6 +21,8 @@
   "vars": {
     "HF_ENV": "prod",
     "APP_SLUG": "777-liquor-website",
-    "KEG_ALLOWED_HOSTNAMES": "777liquor.com,www.777liquor.com"
+    // Add `inventory.777liquor.com` as a Custom Domain on this Worker in Cloudflare dashboard
+    // so requests to https://inventory.777liquor.com serve the Inventory Management page.
+    "KEG_ALLOWED_HOSTNAMES": "777liquor.com,www.777liquor.com,inventory.777liquor.com"
   }
 }

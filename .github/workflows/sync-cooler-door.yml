@@ -18,6 +18,8 @@ on:
     paths:
       - 777-Liquor-Website/website/public/inventory/cooler-door-inventory.xlsx
       - 777-Liquor-Website/website/public/inventory/cooler-door-inventory.csv
+      - 777-Liquor-Website/website/public/inventory/cooler-door-upc.xlsx
+      - 777-Liquor-Website/website/public/inventory/cooler-door-upc.csv
       - scripts/sync_cooler_door.py
       - scripts/brand_list.csv
       - .github/workflows/sync-cooler-door.yml
@@ -45,7 +47,7 @@ jobs:
       - run: pip install -r scripts/requirements.txt
 
       - name: Translate spreadsheet to Cooler Door catalog
-        run: python scripts/sync_cooler_door.py --fetch-missing
+        run: python scripts/sync_cooler_door.py --fetch-missing --lookup-upc
 
       - uses: actions/upload-artifact@v4
         if: always()

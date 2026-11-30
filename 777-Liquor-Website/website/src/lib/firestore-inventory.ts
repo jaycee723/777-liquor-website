@@ -10,7 +10,14 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { getDb, handleFirestoreError, OperationType } from "./firebase";
-import { normalizeCategory, normalizeInventoryText, type InventoryItem } from "./inventory";
+import {
+  canonicalItemKey,
+  canonicalUpcKey,
+  normalizeCategory,
+  normalizeInventoryText,
+  normalizeUpc,
+  type InventoryItem,
+} from "./inventory";
 
 // Blueprint volumetric boundaries & constraints (synced with firebase-blueprint.json)
 const MAX_ID_LENGTH = 128;
@@ -20,9 +27,11 @@ const MAX_SIZE_LENGTH = 40;
 const MAX_DESCRIPTION_LENGTH = 500;
 const MAX_ABV_LENGTH = 20;
 const MAX_ORIGIN_LENGTH = 80;
+const MAX_UPC_LENGTH = 20;
 const MAX_PRICE = 10000;
 const ALLOWED_CATEGORIES = new Set(["Beer", "RTD", "Spirits", "Wine", "Beverages"]);
 const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const VALID_UPC_PATTERN = /^[0-9]{8,14}$/;
 
 const COOLER_ITEMS_COLLECTION = "coolerItems";
 
@@ -33,6 +42,7 @@ export type SaveCoolerItemInput = {
   category: string;
   size: string;
   price: number;
+  upc?: string;
   description?: string;
   abv?: string;
   origin?: string;
@@ -56,7 +66,7 @@ export function toSafeDocumentId(raw: string): string {
 function buildValidatedPayload(input: SaveCoolerItemInput, uid: string) {
   const name = normalizeInventoryText(input.name).slice(0, MAX_NAME_LENGTH).trim();
   const brand = normalizeInventoryText(input.brand).slice(0, MAX_BRAND_LENGTH).trim();
-  const normalizedCat = normalizeCategory(input.category);
+  const normalizedCat = normalizeCategory(input.category, `${name} ${brand}`);
   const category = ALLOWED_CATEGORIES.has(normalizedCat) ? normalizedCat : "Beverages";
   const size = normalizeInventoryText(input.size).slice(0, MAX_SIZE_LENGTH).trim();
   const price = Math.round(Number(input.price) * 100) / 100;
@@ -70,6 +80,8 @@ function buildValidatedPayload(input: SaveCoolerItemInput, uid: string) {
     throw new Error("Invalid administrator identifier.");
   }
 
+  const normalizedUpc = normalizeUpc(input.upc)?.slice(0, MAX_UPC_LENGTH);
+  const upc = normalizedUpc && VALID_UPC_PATTERN.test(normalizedUpc) ? normalizedUpc : undefined;
   const description = input.description?.trim().slice(0, MAX_DESCRIPTION_LENGTH);
   const abv = input.abv?.trim().slice(0, MAX_ABV_LENGTH);
   const origin = input.origin?.trim()
@@ -82,6 +94,7 @@ function buildValidatedPayload(input: SaveCoolerItemInput, uid: string) {
     category,
     size,
     price,
+    ...(upc ? { upc } : {}),
     ...(description ? { description } : {}),
     ...(abv ? { abv } : {}),
     ...(origin ? { origin } : {}),
@@ -114,7 +127,15 @@ export async function fetchPublicCoolerItems(): Promise<InventoryItem[]> {
             typeof data.category === "string" ? data.category : "Beverages",
           ),
           size: normalizeInventoryText(typeof data.size === "string" ? data.size : ""),
-          price: data.price,
+          price: Math.round(data.price * 100) / 100,
+          ...(typeof data.upc === "string" && data.upc.trim() ? { upc: data.upc.trim() } : {}),
+          ...(typeof data.description === "string" && data.description.trim()
+            ? { description: data.description.trim() }
+            : {}),
+          ...(typeof data.abv === "string" && data.abv.trim() ? { abv: data.abv.trim() } : {}),
+          ...(typeof data.origin === "string" && data.origin.trim()
+            ? { origin: normalizeInventoryText(data.origin) }
+            : {}),
         });
       }
     });
@@ -144,6 +165,10 @@ export async function saveCoolerItem(
       category: payload.category,
       size: payload.size,
       price: payload.price,
+      ...(payload.upc ? { upc: payload.upc } : {}),
+      ...(payload.description ? { description: payload.description } : {}),
+      ...(payload.abv ? { abv: payload.abv } : {}),
+      ...(payload.origin ? { origin: payload.origin } : {}),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -163,29 +188,84 @@ export async function deleteCoolerItem(itemId: string): Promise<void> {
   }
 }
 
+export type SyncInventoryResult = {
+  written: number;
+  deleted: number;
+};
+
 /**
- * Batch-syncs parsed Excel inventory rows into Firestore (admin only).
+ * Batch-syncs normalized, deduplicated Excel inventory rows into Firestore (admin only).
+ * When `replaceAll` is true (default), removes any stale Firestore documents not present
+ * in the updated sheet so updated spreadsheets never double up on items.
  */
 export async function syncInventoryToFirestore(
   items: InventoryItem[],
   uid: string,
-): Promise<number> {
-  const BATCH_SIZE = 400;
-  let synced = 0;
+  options: { replaceAll?: boolean } = {},
+): Promise<SyncInventoryResult> {
+  const { replaceAll = true } = options;
+  const BATCH_SIZE = 350;
+
+  // Defensively strip unpriced items & deduplicate by UPC / canonical item key
+  const dedupedMap = new Map<string, { id: string; item: InventoryItem }>();
+  const seenUpcs = new Set<string>();
+
+  for (const item of items) {
+    if (!item.name.trim() || !(item.price > 0)) continue;
+    const upcKey = canonicalUpcKey(item.upc);
+    if (upcKey && seenUpcs.has(upcKey)) continue;
+    const canonKey = canonicalItemKey(item);
+    if (dedupedMap.has(canonKey)) continue;
+
+    const payload = buildValidatedPayload(item, uid);
+    const docId = toSafeDocumentId(item.id || `${payload.brand}-${payload.name}`);
+    dedupedMap.set(canonKey, { id: docId, item });
+    if (upcKey) seenUpcs.add(upcKey);
+  }
+
+  const entries = Array.from(dedupedMap.values());
+  const nextIds = new Set(entries.map((entry) => entry.id));
+
+  let written = 0;
+  let deleted = 0;
 
   try {
-    for (let i = 0; i < items.length; i += BATCH_SIZE) {
-      const chunk = items.slice(i, i + BATCH_SIZE);
+    // 1. Upsert all items in the updated catalog
+    for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+      const chunk = entries.slice(i, i + BATCH_SIZE);
       const batch = writeBatch(getDb());
-      for (const item of chunk) {
-        const payload = buildValidatedPayload(item, uid);
-        const itemId = toSafeDocumentId(`${payload.brand}-${payload.name}`);
-        batch.set(doc(getDb(), COOLER_ITEMS_COLLECTION, itemId), payload);
-        synced += 1;
+      for (const entry of chunk) {
+        const payload = buildValidatedPayload(entry.item, uid);
+        batch.set(doc(getDb(), COOLER_ITEMS_COLLECTION, entry.id), payload);
+        written += 1;
       }
       await batch.commit();
     }
-    return synced;
+
+    // 2. Remove stale documents that are no longer in the updated sheet
+    if (replaceAll) {
+      const existingSnap = await getDocs(
+        query(collection(getDb(), COOLER_ITEMS_COLLECTION), where("visibility", "==", "public")),
+      );
+      const staleIds: string[] = [];
+      existingSnap.forEach((docSnap) => {
+        if (!nextIds.has(docSnap.id)) {
+          staleIds.push(docSnap.id);
+        }
+      });
+
+      for (let i = 0; i < staleIds.length; i += BATCH_SIZE) {
+        const chunk = staleIds.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(getDb());
+        for (const staleId of chunk) {
+          batch.delete(doc(getDb(), COOLER_ITEMS_COLLECTION, staleId));
+          deleted += 1;
+        }
+        await batch.commit();
+      }
+    }
+
+    return { written, deleted };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, COOLER_ITEMS_COLLECTION);
   }

@@ -406,7 +406,7 @@
       "category": "Spirits",
       "size": "750ml",
       "price": 32.99,
-      "logo": "/images/brands/crown-royal.jpg",
+      "logo": "/images/brands/crown-royal.png",
       "abv": "40.0% ABV",
       "origin": "Manitoba, Canada",
       "description": "Signature blend of 50 full-bodied Canadian whiskies matured in white oak for rich vanilla, oak, and velvety dried-fruit smoothness."
@@ -454,7 +454,7 @@
       "category": "Spirits",
       "size": "1 L",
       "price": 39.99,
-      "logo": "/images/brands/jameson.webp",
+      "logo": "/images/brands/jameson.png",
       "abv": "40.0% ABV",
       "origin": "Cork, Ireland",
       "description": "Triple-distilled blended Irish whiskey aged in bourbon and sherry casks for signature smoothness with toasted wood, vanilla, and light spice."

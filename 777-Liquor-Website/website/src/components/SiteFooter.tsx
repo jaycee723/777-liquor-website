@@ -21,6 +21,9 @@ export function SiteFooter() {
           <Link to="/brands" className="transition hover:text-cyan-300">
             Brand Logos
           </Link>
+          <Link to="/inventory-management" className="transition hover:text-cyan-300">
+            Inventory Management
+          </Link>
           <a href="mailto:777liquorstorehi@gmail.com" className="transition hover:text-cyan-300">
             Contact
           </a>

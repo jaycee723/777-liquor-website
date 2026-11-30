@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Download, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import { Download, RotateCcw, Search, SlidersHorizontal, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { InventorySheetModal } from "../components/InventorySheetModal";
 import { KegModal } from "../components/KegModal";
 import { LiquorCatalog } from "../components/LiquorCatalog";
 import { SiteFooter } from "../components/SiteFooter";
@@ -8,6 +9,7 @@ import { SiteHeader } from "../components/SiteHeader";
 import catalogData from "../data/cooler-door-items.json";
 import { INVENTORY_FILE_URL, normalizeCategory, type InventoryItem } from "../lib/inventory";
 import { STORE } from "../lib/store-info";
+import { fetchFirestoreInventory } from "../services/inventory.service";
 import "../home-refresh.css";
 
 /**
@@ -88,10 +90,39 @@ function CoolerDoorPage() {
   const initialSearch = Route.useSearch();
   const navigate = Route.useNavigate();
 
-  const items = CATALOG_ITEMS;
+  const [baseItems, setBaseItems] = useState<InventoryItem[]>(CATALOG_ITEMS);
+  const [baseSourceFile, setBaseSourceFile] = useState<string>(
+    catalogData.sourceFile || "cooler-door-inventory.xlsx",
+  );
+  const [previewState, setPreviewState] = useState<{
+    items: InventoryItem[];
+    fileName: string;
+  } | null>(null);
+  const [showSheetModal, setShowSheetModal] = useState(false);
+
+  const items = previewState ? previewState.items : baseItems;
   const updatedAt = CATALOG_UPDATED_AT;
   const loading = false;
   const error: string | null = null;
+
+  // Hydrate with live Firestore items on client mount if an admin has saved updates
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    fetchFirestoreInventory()
+      .then((liveItems) => {
+        if (!cancelled && liveItems.length > 0) {
+          setBaseItems(liveItems);
+          setBaseSourceFile("Live Firestore Catalog");
+        }
+      })
+      .catch(() => {
+        // Keep static spreadsheet catalog cleanly if offline or empty
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Ordered category tabs (Beer -> RTD -> Spirits -> Wine -> any additional categories)
   const categoryTabs = useMemo(() => {
@@ -130,6 +161,7 @@ function CoolerDoorPage() {
 
   const [showKeg, setShowKeg] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
+  const sheetOpenerRef = useRef<HTMLElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Sync local state when route search params change externally (e.g. nav link from home page)
@@ -340,8 +372,49 @@ function CoolerDoorPage() {
               <Download className="h-4 w-4 text-cyan-400" aria-hidden="true" />
               Excel sheet (.xlsx)
             </a>
+            <button
+              type="button"
+              onClick={(e) => {
+                sheetOpenerRef.current = e.currentTarget;
+                setShowSheetModal(true);
+              }}
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-cyan-500/50 bg-cyan-950/30 px-4 text-sm font-semibold text-cyan-200 whitespace-nowrap transition hover:border-cyan-400 hover:bg-cyan-400/20"
+            >
+              <Upload className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+              Update Sheet (.xlsx)
+            </button>
           </div>
         </section>
+
+        {/* Active Updated-File Preview Banner */}
+        {previewState && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/50 bg-cyan-950/25 px-5 py-3.5 text-sm text-cyan-100">
+            <p className="m-0">
+              <strong>Previewing updated sheet:</strong>{" "}
+              <span className="font-mono text-cyan-300">{previewState.fileName}</span> (
+              {previewState.items.length} cleaned items — duplicates &amp; unpriced rows removed).
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSheetModal(true)}
+                className="cursor-pointer rounded-lg border border-cyan-400/50 bg-cyan-400/15 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-400/25"
+              >
+                Review / Save
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewState(null);
+                  setPage(1);
+                }}
+                className="cursor-pointer rounded-lg border border-slate-700 bg-[#0B1220] px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100"
+              >
+                Back to Original
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Store Notice */}
         <div className="mt-6 rounded-2xl border border-slate-800 bg-[#0B1220] px-5 py-3.5 text-sm text-slate-300 flex flex-wrap items-center justify-between gap-3">
@@ -358,7 +431,7 @@ function CoolerDoorPage() {
           </p>
           {updatedAt && (
             <span className="font-mono text-xs text-slate-400">
-              Synced from the inventory sheet · {updatedAt}
+              Synced from {baseSourceFile} · {updatedAt}
             </span>
           )}
         </div>
@@ -545,6 +618,25 @@ function CoolerDoorPage() {
           />
         </section>
       </main>
+
+      <InventorySheetModal
+        open={showSheetModal}
+        onClose={() => setShowSheetModal(false)}
+        originalItems={baseItems}
+        originalFileName={baseSourceFile}
+        originalUpdatedAt={updatedAt}
+        onApplyPreview={(nextItems, fileName) => {
+          setPreviewState({ items: nextItems, fileName });
+          setPage(1);
+        }}
+        onSavedToDatabase={(savedItems) => {
+          setBaseItems(savedItems);
+          setBaseSourceFile("Live Firestore Catalog");
+          setPreviewState(null);
+          setPage(1);
+        }}
+        openerRef={sheetOpenerRef}
+      />
 
       <KegModal open={showKeg} onClose={() => setShowKeg(false)} openerRef={openerRef} />
       <SiteFooter />

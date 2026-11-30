@@ -1,22 +1,39 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { RotateCcw, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogo } from "../components/brand-logo";
 import { KegModal } from "../components/KegModal";
 import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
-import { BRAND_LOGO_FOLDER, getLinkedBrandLogos, type BrandLogoEntry } from "../lib/brand-logos";
-import { normalizeCategory, normalizeInventoryText } from "../lib/inventory";
+import catalogData from "../data/cooler-door-items.json";
+import { normalizeCategory, normalizeInventoryText, type InventoryItem } from "../lib/inventory";
 import { STORE } from "../lib/store-info";
+import { fetchFirestoreInventory } from "../services/inventory.service";
 import "../home-refresh.css";
+
+type InventoryBrandSummary = {
+  brand: string;
+  category: string;
+  itemCount: number;
+};
+
+const INITIAL_ITEMS: InventoryItem[] = (catalogData.items as InventoryItem[]).map((item) => ({
+  id: item.id,
+  name: item.name,
+  brand: item.brand,
+  category: normalizeCategory(item.category),
+  size: item.size,
+  price: item.price,
+}));
 
 export const Route = createFileRoute("/brands")({
   head: () => ({
     meta: [
-      { title: "Alcohol Brand Logos — 777 Liquor · Honolulu" },
+      { title: "In-Stock Brand Logos — 777 Liquor · Honolulu" },
       {
         name: "description",
         content:
-          "Browse all alcohol brand logos linked directly to 777 Liquor's local brand image folder across beer, spirits, ready-to-drink, and wine.",
+          "Browse alcohol brands currently stocked in 777 Liquor's Cooler Door inventory across beer, spirits, ready-to-drink, and wine.",
       },
     ],
     links: [{ rel: "canonical", href: `${STORE.url}/brands` }],
@@ -25,55 +42,74 @@ export const Route = createFileRoute("/brands")({
 });
 
 function BrandsDirectoryPage() {
-  const [brands, setBrands] = useState<BrandLogoEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>(INITIAL_ITEMS);
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const [brokenLogos, setBrokenLogos] = useState<Set<string>>(() => new Set());
   const [showKeg, setShowKeg] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
 
+  // Sync with live Firestore inventory if an admin has updated the catalog
   useEffect(() => {
+    if (typeof window === "undefined") return;
     let active = true;
-    getLinkedBrandLogos()
-      .then((list) => {
-        if (active) {
-          setBrands(list);
-          setLoading(false);
+    fetchFirestoreInventory()
+      .then((liveItems) => {
+        if (active && liveItems.length > 0) {
+          setInventoryItems(liveItems);
         }
       })
       .catch(() => {
-        if (active) setLoading(false);
+        // Keep bundled inventory list on fallback
       });
     return () => {
       active = false;
     };
   }, []);
 
-  const visibleBrands = useMemo(
-    () => brands.filter((entry) => entry.logo && !brokenLogos.has(entry.slug)),
-    [brands, brokenLogos],
-  );
+  // Only include brands present in the active inventory list (zero unstocked brands)
+  const inventoryBrands = useMemo<InventoryBrandSummary[]>(() => {
+    const map = new Map<string, InventoryBrandSummary>();
+    for (const item of inventoryItems) {
+      const displayBrand = normalizeInventoryText(item.brand);
+      if (!displayBrand) continue;
+      const key = displayBrand.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.itemCount += 1;
+      } else {
+        map.set(key, {
+          brand: displayBrand,
+          category: normalizeCategory(item.category),
+          itemCount: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.brand.localeCompare(b.brand));
+  }, [inventoryItems]);
 
   const categories = useMemo(() => {
-    const unique = Array.from(
-      new Set(visibleBrands.map((entry) => normalizeCategory(entry.category))),
-    ).sort((a, b) => a.localeCompare(b));
+    const order = ["Beer", "RTD", "Spirits", "Wine"];
+    const unique = Array.from(new Set(inventoryBrands.map((entry) => entry.category))).sort(
+      (a, b) => {
+        const idxA = order.indexOf(a);
+        const idxB = order.indexOf(b);
+        return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB) || a.localeCompare(b);
+      },
+    );
     return ["All", ...unique];
-  }, [visibleBrands]);
+  }, [inventoryBrands]);
 
   const filteredBrands = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return visibleBrands.filter((entry) => {
-      const cat = normalizeCategory(entry.category);
-      if (selectedCategory !== "All" && cat !== selectedCategory) return false;
+    return inventoryBrands.filter((entry) => {
+      if (selectedCategory !== "All" && entry.category !== selectedCategory) return false;
       if (q) {
-        const hay = `${entry.brand} ${cat} ${entry.slug}`.toLowerCase();
+        const hay = `${entry.brand} ${entry.category}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [visibleBrands, selectedCategory, query]);
+  }, [inventoryBrands, selectedCategory, query]);
 
   const hasFilters = query.trim() !== "" || selectedCategory !== "All";
 
@@ -96,14 +132,14 @@ function BrandsDirectoryPage() {
         <section className="flex flex-col justify-between gap-6 border-b border-slate-800/90 pb-8 lg:flex-row lg:items-end">
           <div className="max-w-2xl">
             <p className="font-mono text-xs font-medium tracking-[0.14em] text-cyan-400 uppercase">
-              Linked Logo Folder · {BRAND_LOGO_FOLDER}
+              In-Stock Cooler Door Brands
             </p>
             <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-slate-100 sm:text-5xl">
-              Alcohol <span className="text-cyan-400">brand logos.</span>
+              Brands in our <span className="text-cyan-400">inventory.</span>
             </h1>
             <p className="mt-3 text-base leading-relaxed text-slate-400">
-              Every brand image below is linked directly from our local alcohol logo folder. Select
-              any brand to search matching items and prices on the Cooler Door page.
+              Showing only brands currently listed in our Cooler Door inventory. Select any brand to
+              view its products and current prices.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -118,7 +154,7 @@ function BrandsDirectoryPage() {
 
         {/* Filter Bar */}
         <section
-          aria-label="Filter alcohol brand logos"
+          aria-label="Filter in-stock alcohol brands"
           className="mt-6 rounded-2xl border border-slate-800 bg-[#0D1624] p-4 sm:p-5"
         >
           <div className="flex flex-wrap items-center gap-2 pb-4 border-b border-slate-800/80">
@@ -145,7 +181,7 @@ function BrandsDirectoryPage() {
           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative w-full max-w-md">
               <label htmlFor="brand-search" className="sr-only">
-                Search brand logos
+                Search in-stock brands
               </label>
               <Search
                 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -156,16 +192,14 @@ function BrandsDirectoryPage() {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search brand logos (e.g. Heineken, Tito's, Kona)…"
+                placeholder="Search in-stock brands (e.g. Heineken, Bud Light, Tito's)…"
                 className="min-h-11 w-full rounded-xl border border-slate-700/90 bg-[#070D14] pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
               />
             </div>
 
             <div className="flex items-center gap-4 text-xs text-slate-400">
               <span className="font-mono tabular-nums">
-                {loading
-                  ? "Loading brand logos…"
-                  : `${filteredBrands.length} of ${visibleBrands.length} linked brand logos`}
+                {filteredBrands.length} of {inventoryBrands.length} inventory brands
               </span>
               {hasFilters && (
                 <button
@@ -181,28 +215,15 @@ function BrandsDirectoryPage() {
           </div>
         </section>
 
-        {/* Brand Logo Grid */}
+        {/* Brand Logo Grid (Clear Transparent Background — No White Boxes) */}
         <section aria-live="polite" className="mt-7">
-          {loading ? (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {Array.from({ length: 15 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="flex flex-col items-center gap-3 rounded-2xl border border-slate-800/80 bg-[#111B2B]/70 p-5 animate-pulse"
-                >
-                  <div className="h-20 w-full rounded-xl bg-slate-800" />
-                  <div className="h-4 w-2/3 rounded bg-slate-700/80" />
-                  <div className="h-3 w-1/3 rounded bg-slate-800" />
-                </div>
-              ))}
-            </div>
-          ) : filteredBrands.length === 0 ? (
+          {filteredBrands.length === 0 ? (
             <div className="rounded-2xl border border-slate-800 bg-[#111B2B] p-10 text-center">
               <h2 className="font-display text-xl font-bold text-slate-100">
-                No matching brand logos
+                No matching inventory brands
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                Try a different brand name or reset filters to view all linked logos.
+                Try a different brand name or reset filters to view all stocked brands.
               </p>
               <button
                 type="button"
@@ -215,44 +236,24 @@ function BrandsDirectoryPage() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {filteredBrands.map((entry) => {
-                const displayName = normalizeInventoryText(entry.brand);
-                const category = normalizeCategory(entry.category);
-                return (
-                  <Link
-                    key={entry.slug}
-                    to="/cooler-door"
-                    search={{ q: displayName }}
-                    className="group flex flex-col items-center rounded-2xl border border-slate-800 bg-[#111B2B] p-4 text-center transition-colors hover:border-cyan-400/60 hover:bg-[#162235]"
-                  >
-                    <div
-                      className={`flex h-20 w-full items-center justify-center rounded-xl p-3 ${
-                        entry.onDark
-                          ? "bg-slate-950/90 border border-slate-800"
-                          : "bg-slate-100/95 border border-slate-300/60"
-                      }`}
-                    >
-                      <img
-                        src={entry.logo as string}
-                        alt={`${displayName} logo`}
-                        loading="lazy"
-                        className="max-h-full max-w-full object-contain"
-                        onError={() => {
-                          setBrokenLogos((prev) => {
-                            const next = new Set(prev);
-                            next.add(entry.slug);
-                            return next;
-                          });
-                        }}
-                      />
-                    </div>
-                    <h2 className="mt-3 font-display text-sm font-bold text-slate-100 group-hover:text-cyan-300">
-                      {displayName}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-400">{category}</p>
-                  </Link>
-                );
-              })}
+              {filteredBrands.map((entry) => (
+                <Link
+                  key={entry.brand}
+                  to="/cooler-door"
+                  search={{ category: entry.category, brand: entry.brand }}
+                  className="group flex flex-col items-center rounded-2xl border border-slate-800 bg-[#111B2B] p-5 text-center transition-colors hover:border-cyan-400/60 hover:bg-[#162235]"
+                >
+                  <div className="flex h-20 w-full items-center justify-center bg-transparent">
+                    <BrandLogo brand={entry.brand} size={76} showFallbackBadge />
+                  </div>
+                  <h2 className="mt-3 font-display text-sm font-bold text-slate-100 group-hover:text-cyan-300">
+                    {entry.brand}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {entry.category} · {entry.itemCount} {entry.itemCount === 1 ? "item" : "items"}
+                  </p>
+                </Link>
+              ))}
             </div>
           )}
         </section>

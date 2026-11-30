@@ -79,6 +79,14 @@ function mapSnapshotToItems(snapshot: QuerySnapshot<DocumentData>): InventoryIte
         ),
         size: normalizeInventoryText(typeof data.size === "string" ? data.size : ""),
         price: Math.round(data.price * 100) / 100,
+        ...(typeof data.upc === "string" && data.upc.trim() ? { upc: data.upc.trim() } : {}),
+        ...(typeof data.description === "string" && data.description.trim()
+          ? { description: data.description.trim() }
+          : {}),
+        ...(typeof data.abv === "string" && data.abv.trim() ? { abv: data.abv.trim() } : {}),
+        ...(typeof data.origin === "string" && data.origin.trim()
+          ? { origin: normalizeInventoryText(data.origin) }
+          : {}),
       });
     }
   });

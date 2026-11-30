@@ -57,6 +57,28 @@ export default defineConfig(({ mode }) => {
       // bundled; the runtime provides it. (`ssr.external` is typed string[].)
       external: ["cloudflare:workers"],
     },
+    // Pre-bundle all client dependencies upfront on dev server startup.
+    // Without this, route-level imports (firebase/*, lucide-react, xlsx, etc.)
+    // are discovered lazily on first load, triggering a mid-load dep re-bundle
+    // that returns HTTP 504 (Outdated Optimize Dep) and causes
+    // `TypeError: Importing a module script failed` in iframe previews where
+    // HMR full-reload is disabled.
+    optimizeDeps: {
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "@tanstack/react-query",
+        "@tanstack/react-router > @tanstack/react-store",
+        "firebase/app",
+        "firebase/auth",
+        "firebase/firestore",
+        "lucide-react",
+        "xlsx",
+      ],
+    },
     environments: {
       client: {
         build: {
