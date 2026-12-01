@@ -1,8 +1,8 @@
 {
   "sourceFile": "cooler-door-inventory.xlsx",
-  "sourceHash": "53ed59de381695a8",
-  "generatedAt": "November 30, 2026",
-  "itemCount": 1078,
+  "sourceHash": "17aa03e22d889a7a",
+  "generatedAt": "December 01, 2026",
+  "itemCount": 1079,
   "items": [
     {
       "id": "196-196-grapefruit-vodka-seltzer",
@@ -3191,15 +3191,6 @@
       "logo": "/images/brands/the-beast.jpg"
     },
     {
-      "id": "the-club-the-club-cape-cod",
-      "name": "The Club - Cape Cod",
-      "brand": "The Club",
-      "category": "Beer",
-      "size": "",
-      "price": 2.99,
-      "logo": null
-    },
-    {
       "id": "tropical-beer-tropical-beer-hug-6-k",
       "name": "Tropical Beer Hug 6 K",
       "brand": "Tropical Beer",
@@ -4595,6 +4586,15 @@
       "logo": null
     },
     {
+      "id": "salt-point-salt-point-margarita-12oz",
+      "name": "Salt Point Margarita - 12oz",
+      "brand": "Salt Point",
+      "category": "RTD",
+      "size": "12oz",
+      "price": 18.99,
+      "logo": null
+    },
+    {
       "id": "smirnoff-smirnoff-smash",
       "name": "Smirnoff - Smash",
       "brand": "Smirnoff",
@@ -4899,6 +4899,15 @@
       "size": "",
       "price": 3.25,
       "logo": "/images/brands/the-beast.jpg"
+    },
+    {
+      "id": "the-club-the-club-cape-cod",
+      "name": "The Club - Cape Cod",
+      "brand": "The Club",
+      "category": "RTD",
+      "size": "",
+      "price": 2.99,
+      "logo": null
     },
     {
       "id": "the-club-the-club-manhattan-200ml",
