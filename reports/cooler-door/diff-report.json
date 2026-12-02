@@ -2,17 +2,25 @@
   "sourceFile": "cooler-door-inventory.xlsx",
   "sourceHash": "17aa03e22d889a7a",
   "previousSourceHash": "17aa03e22d889a7a",
-  "sameAsOriginal": true,
+  "sameAsOriginal": false,
   "upcFile": null,
   "upcSizesResolved": 0,
-  "addedCount": 0,
+  "addedCount": 3,
   "updatedCount": 0,
-  "removedCount": 0,
+  "removedCount": 3,
   "droppedNoPriceCount": 0,
   "duplicatesMergedCount": 30,
-  "added": [],
+  "added": [
+    "Maui Hard Seltzer Cans - 6pk",
+    "Maui Hard Seltzer Pog - 12oz",
+    "10 Barrel Brewing Disco Lemonade - 4pk"
+  ],
   "updated": [],
-  "removed": [],
+  "removed": [
+    "Maui Hard Seltzer Cans - 6pk",
+    "Maui Hard Seltzer Pog - 12oz",
+    "10 Barrel Brewing Disco Lemonade - 4pk"
+  ],
   "droppedNoPrice": [],
   "duplicatesMerged": [
     {

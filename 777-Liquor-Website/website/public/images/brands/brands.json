@@ -894,8 +894,8 @@
       "slug": "june-shine",
       "brand": "June Shine",
       "category": "RTD",
-      "logo": "/images/brands/juneshine.svg",
-      "status": "ok"
+      "logo": null,
+      "status": "missing"
     },
     {
       "slug": "lanikai-shave-ice",
@@ -1440,8 +1440,8 @@
       "slug": "weller",
       "brand": "Weller",
       "category": "Spirits",
-      "logo": "/images/brands/w-l-weller.svg",
-      "status": "ok"
+      "logo": null,
+      "status": "missing"
     },
     {
       "slug": "whip-shots",
@@ -2770,8 +2770,8 @@
       "slug": "kupu-spirits",
       "brand": "Kupu Spirits",
       "category": "RTD",
-      "logo": null,
-      "status": "missing"
+      "logo": "/images/brands/kupu-spirits.png",
+      "status": "ok"
     },
     {
       "slug": "lalo",
@@ -3057,8 +3057,8 @@
       "slug": "simi",
       "brand": "Simi -",
       "category": "Wine",
-      "logo": null,
-      "status": "missing"
+      "logo": "/images/brands/simi.png",
+      "status": "ok"
     },
     {
       "slug": "soju-strawberry",
@@ -3134,8 +3134,8 @@
       "slug": "tequila-rose",
       "brand": "Tequila Rose",
       "category": "Spirits",
-      "logo": null,
-      "status": "missing"
+      "logo": "/images/brands/tequila-rose.png",
+      "status": "ok"
     },
     {
       "slug": "the-balvenie",
@@ -3524,7 +3524,7 @@
     },
     {
       "slug": "hofbrau",
-      "brand": "Hofbräu",
+      "brand": "Hofbr\u00e4u",
       "category": "Beer",
       "logo": "/images/brands/hofbrau.svg",
       "status": "ok"
@@ -3593,15 +3593,8 @@
       "status": "ok"
     },
     {
-      "slug": "kupu-spirits",
-      "brand": "Kupu Spirits",
-      "category": "RTD",
-      "logo": "/images/brands/kupu-spirits.png",
-      "status": "ok"
-    },
-    {
       "slug": "ole-cocktails",
-      "brand": "Olé Cocktails",
+      "brand": "Ol\u00e9 Cocktails",
       "category": "RTD",
       "logo": "/images/brands/ole-cocktails.webp",
       "status": "ok"
@@ -3632,13 +3625,6 @@
       "brand": "Old Fitzgerald",
       "category": "Spirits",
       "logo": "/images/brands/old-fitzgerald.svg",
-      "status": "ok"
-    },
-    {
-      "slug": "tequila-rose",
-      "brand": "Tequila Rose",
-      "category": "Spirits",
-      "logo": "/images/brands/tequila-rose.png",
       "status": "ok"
     },
     {
@@ -4850,13 +4836,6 @@
       "brand": "J Vineyards",
       "category": "Wine",
       "logo": "/images/brands/j-vineyards.svg",
-      "status": "ok"
-    },
-    {
-      "slug": "simi",
-      "brand": "Simi",
-      "category": "Wine",
-      "logo": "/images/brands/simi.png",
       "status": "ok"
     },
     {

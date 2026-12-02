@@ -1,7 +1,7 @@
 {
   "sourceFile": "cooler-door-inventory.xlsx",
   "sourceHash": "17aa03e22d889a7a",
-  "generatedAt": "December 01, 2026",
+  "generatedAt": "December 02, 2026",
   "itemCount": 1079,
   "items": [
     {
@@ -902,7 +902,7 @@
       "category": "Beer",
       "size": "25oz",
       "price": 4.1,
-      "logo": null
+      "logo": "/images/brands/estrella-jalisco.png"
     },
     {
       "id": "estrella-jalisco-estrella-jalisco-bottle-6pk",
@@ -911,7 +911,7 @@
       "category": "Beer",
       "size": "6pk",
       "price": 10.99,
-      "logo": null
+      "logo": "/images/brands/estrella-jalisco.png"
     },
     {
       "id": "estrella-jalisco-estrella-jalisco-can-12pk",
@@ -920,7 +920,7 @@
       "category": "Beer",
       "size": "12pk",
       "price": 19.99,
-      "logo": null
+      "logo": "/images/brands/estrella-jalisco.png"
     },
     {
       "id": "firestone-firestone-mind-haze-cosmic",
@@ -965,7 +965,7 @@
       "category": "Beer",
       "size": "",
       "price": 3.15,
-      "logo": null
+      "logo": "/images/brands/fosters.svg"
     },
     {
       "id": "founders-founders-all-day-ipa-cans-15pk-12oz",
@@ -1064,7 +1064,7 @@
       "category": "Beer",
       "size": "12pk",
       "price": 24.99,
-      "logo": null
+      "logo": "/images/brands/fruit-smash.png"
     },
     {
       "id": "garage-beer-garage-beer",
@@ -1154,7 +1154,7 @@
       "category": "Beer",
       "size": "375ml",
       "price": 21.99,
-      "logo": null
+      "logo": "/images/brands/goldschlager.png"
     },
     {
       "id": "goose-island-goose-island-beer-hug-tropical-can-19-2oz",
@@ -1922,22 +1922,22 @@
       "logo": "/images/brands/maui-brewing.png"
     },
     {
-      "id": "maui-maui-hard-seltzer-cans-6pk",
+      "id": "maui-hard-seltzer-maui-hard-seltzer-cans-6pk",
       "name": "Maui Hard Seltzer Cans - 6pk",
-      "brand": "Maui",
+      "brand": "Maui Hard Seltzer",
       "category": "Beer",
       "size": "6pk",
       "price": 14.99,
-      "logo": "/images/brands/maui-brewing.png"
+      "logo": "/images/brands/maui-hard-seltzer.png"
     },
     {
-      "id": "maui-maui-hard-seltzer-pog-12oz",
+      "id": "maui-hard-seltzer-maui-hard-seltzer-pog-12oz",
       "name": "Maui Hard Seltzer Pog - 12oz",
-      "brand": "Maui",
+      "brand": "Maui Hard Seltzer",
       "category": "Beer",
       "size": "12oz",
       "price": 2.75,
-      "logo": "/images/brands/maui-brewing.png"
+      "logo": "/images/brands/maui-hard-seltzer.png"
     },
     {
       "id": "maui-maui-harder-seltzer-pog-19-2oz",
@@ -2225,7 +2225,7 @@
       "category": "Beer",
       "size": "",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-black-cherry-23-5oz",
@@ -2234,7 +2234,7 @@
       "category": "Beer",
       "size": "23.5oz",
       "price": 3.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-cranberry-16oz",
@@ -2243,7 +2243,7 @@
       "category": "Beer",
       "size": "16oz",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-cranberry-24oz",
@@ -2252,7 +2252,7 @@
       "category": "Beer",
       "size": "24oz",
       "price": 3.75,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-lemonade-16oz",
@@ -2261,7 +2261,7 @@
       "category": "Beer",
       "size": "16oz",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-lemonade-24oz",
@@ -2270,7 +2270,7 @@
       "category": "Beer",
       "size": "24oz",
       "price": 3.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-mango-punch-23-5oz",
@@ -2279,7 +2279,7 @@
       "category": "Beer",
       "size": "23.5oz",
       "price": 3.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-pina-colada-16oz",
@@ -2288,7 +2288,7 @@
       "category": "Beer",
       "size": "16oz",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-screwdriver-can-16oz",
@@ -2297,7 +2297,7 @@
       "category": "Beer",
       "size": "16oz",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "mike-s-harder-mike-s-harder-strawberry-16oz",
@@ -2306,7 +2306,7 @@
       "category": "Beer",
       "size": "16oz",
       "price": 2.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "miller-high-life-miller-high-life-12pk",
@@ -2594,7 +2594,7 @@
       "category": "Beer",
       "size": "12pk",
       "price": 23.99,
-      "logo": null
+      "logo": "/images/brands/monster-beast-hard.png"
     },
     {
       "id": "monster-monster-beast-hard-variety-pack-2-cans-12pk",
@@ -2603,7 +2603,7 @@
       "category": "Beer",
       "size": "12pk",
       "price": 23.99,
-      "logo": null
+      "logo": "/images/brands/monster-beast-hard.png"
     },
     {
       "id": "montucky-montucky-can-24oz",
@@ -2612,7 +2612,7 @@
       "category": "Beer",
       "size": "24oz",
       "price": 1.0,
-      "logo": null
+      "logo": "/images/brands/montucky-cold-snacks.svg"
     },
     {
       "id": "moosehead-moosehead-lager-12pk",
@@ -2774,7 +2774,7 @@
       "category": "Beer",
       "size": "6pk",
       "price": 16.5,
-      "logo": null
+      "logo": "/images/brands/paradise-ciders.png"
     },
     {
       "id": "paulaner-paulaner-octoberfest-bier-4pk",
@@ -3425,13 +3425,13 @@
       "logo": "/images/brands/voodoo-ranger.png"
     },
     {
-      "id": "10-barrel-10-barrel-brewing-disco-lemonade-4pk",
+      "id": "10-barrel-brewing-10-barrel-brewing-disco-lemonade-4pk",
       "name": "10 Barrel Brewing Disco Lemonade - 4pk",
-      "brand": "10 Barrel",
+      "brand": "10 Barrel Brewing",
       "category": "RTD",
       "size": "4pk",
       "price": 18.99,
-      "logo": null
+      "logo": "/images/brands/10-barrel-brewing.png"
     },
     {
       "id": "10-barrels-10-barrels-brewing-disco-lemonade",
@@ -3863,7 +3863,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.79,
-      "logo": null
+      "logo": "/images/brands/clubtails.png"
     },
     {
       "id": "clubtails-clubtails-sex-on-the-beach",
@@ -3872,7 +3872,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/clubtails.png"
     },
     {
       "id": "costa-rita-costa-rita",
@@ -4268,7 +4268,7 @@
       "category": "RTD",
       "size": "8pk",
       "price": 22.99,
-      "logo": null
+      "logo": "/images/brands/juneshine.svg"
     },
     {
       "id": "kohana-kohana-hawaiian-agricole-cocktails",
@@ -4313,7 +4313,7 @@
       "category": "RTD",
       "size": "",
       "price": 17.99,
-      "logo": null
+      "logo": "/images/brands/kupu-spirits.png"
     },
     {
       "id": "malibu-malibu-cocktails-variety-pack-8pk-355ml",
@@ -4394,7 +4394,7 @@
       "category": "RTD",
       "size": "12pk",
       "price": 22.99,
-      "logo": "/images/brands/mikes-harder.png"
+      "logo": "/images/brands/mikes-hard-lemonade.png"
     },
     {
       "id": "monaco-monaco",
@@ -4439,7 +4439,7 @@
       "category": "RTD",
       "size": "355ml",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/monster-beast-hard.png"
     },
     {
       "id": "nasty-beast-nasty-beast-hard-tea",
@@ -4520,7 +4520,7 @@
       "category": "RTD",
       "size": "8pk 12oz",
       "price": 23.99,
-      "logo": null
+      "logo": "/images/brands/nutrl.png"
     },
     {
       "id": "nutrl-nutrl-pineapple-720ml",
@@ -4529,7 +4529,7 @@
       "category": "RTD",
       "size": "720ml",
       "price": 4.99,
-      "logo": null
+      "logo": "/images/brands/nutrl.png"
     },
     {
       "id": "nutrl-nutrl-watermelon-720ml",
@@ -4538,7 +4538,7 @@
       "category": "RTD",
       "size": "720ml",
       "price": 4.99,
-      "logo": null
+      "logo": "/images/brands/nutrl.png"
     },
     {
       "id": "on-the-rocks-on-the-rocks-x-house-of-suntory-gift-box-set",
@@ -4565,7 +4565,7 @@
       "category": "RTD",
       "size": "6pk",
       "price": 14.5,
-      "logo": null
+      "logo": "/images/brands/paradise-ciders.png"
     },
     {
       "id": "rancho-la-gloria-rancho-la-gloria-margarita-wine-cocktail-peach",
@@ -4574,7 +4574,7 @@
       "category": "RTD",
       "size": "",
       "price": 10.0,
-      "logo": null
+      "logo": "/images/brands/rancho-la-gloria.png"
     },
     {
       "id": "reds-hard-reds-hard-apple",
@@ -4763,7 +4763,7 @@
       "category": "RTD",
       "size": "4pk",
       "price": 14.99,
-      "logo": null
+      "logo": "/images/brands/sun-cruiser.svg"
     },
     {
       "id": "sun-cruiser-sun-cruiser-iced-tea-vodka",
@@ -4772,7 +4772,7 @@
       "category": "RTD",
       "size": "",
       "price": 3.99,
-      "logo": null
+      "logo": "/images/brands/sun-cruiser.svg"
     },
     {
       "id": "suntory-suntory-196-grapefruit",
@@ -4907,7 +4907,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-manhattan-200ml",
@@ -4916,7 +4916,7 @@
       "category": "RTD",
       "size": "200ml",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-margarita",
@@ -4925,7 +4925,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-moscow-mule",
@@ -4934,7 +4934,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-mudslide-200ml",
@@ -4943,7 +4943,7 @@
       "category": "RTD",
       "size": "200ml",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-screwdriver",
@@ -4952,7 +4952,7 @@
       "category": "RTD",
       "size": "",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "the-club-the-club-variety-pack-8pk",
@@ -4961,7 +4961,7 @@
       "category": "RTD",
       "size": "8pk",
       "price": 21.99,
-      "logo": null
+      "logo": "/images/brands/the-club.png"
     },
     {
       "id": "topo-chico-topo-chico-hard-seltzer-variety-pack-12pk",
@@ -6473,7 +6473,7 @@
       "category": "Spirits",
       "size": "",
       "price": 48.0,
-      "logo": null
+      "logo": "/images/brands/dusse.png"
     },
     {
       "id": "e-j-brandy-e-j-brandy-375ml",
@@ -7322,7 +7322,7 @@
       "category": "Spirits",
       "size": "",
       "price": 1.99,
-      "logo": null
+      "logo": "/images/brands/karkov.png"
     },
     {
       "id": "karkov-karkov-vodka-200ml",
@@ -7331,7 +7331,7 @@
       "category": "Spirits",
       "size": "200ml",
       "price": 4.5,
-      "logo": null
+      "logo": "/images/brands/karkov.png"
     },
     {
       "id": "karkov-karkov-vodka-375ml",
@@ -7340,7 +7340,7 @@
       "category": "Spirits",
       "size": "375ml",
       "price": 7.99,
-      "logo": null
+      "logo": "/images/brands/karkov.png"
     },
     {
       "id": "karkov-karkov-vodka-750ml",
@@ -7349,7 +7349,7 @@
       "category": "Spirits",
       "size": "750ml",
       "price": 15.99,
-      "logo": null
+      "logo": "/images/brands/karkov.png"
     },
     {
       "id": "ketel-one-ketel-one-9750ml",
@@ -7619,7 +7619,7 @@
       "category": "Spirits",
       "size": "12oz",
       "price": 3.99,
-      "logo": null
+      "logo": "/images/brands/nutrl.png"
     },
     {
       "id": "ocean-organic-ocean-organic-vodka-375ml",
@@ -7871,7 +7871,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 2.99,
-      "logo": null
+      "logo": "/images/brands/sheep-dog.svg"
     },
     {
       "id": "sheepdog-peanut-sheepdog-peanut-butter-whiskey-750ml",
@@ -8051,7 +8051,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.54,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sugarlands-sugarlands-sippin-cream-birthday-cake-moonshine-50ml",
@@ -8060,7 +8060,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.75,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sugarlands-sugarlands-sippin-cream-butter-pecan-50ml",
@@ -8069,7 +8069,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.54,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sugarlands-sugarlands-sippin-cream-eggo-brunch-in-a-jar-50ml",
@@ -8078,7 +8078,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.54,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sugarlands-sugarlands-sippin-cream-chocolate-coffee-50ml",
@@ -8087,7 +8087,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.54,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sugarlands-sugarlands-strawberries-and-cream-50ml",
@@ -8096,7 +8096,7 @@
       "category": "Spirits",
       "size": "50ml",
       "price": 4.99,
-      "logo": null
+      "logo": "/images/brands/sugarlands.webp"
     },
     {
       "id": "sun-cruiser-sun-cruiser-8pk",
@@ -8105,7 +8105,7 @@
       "category": "Spirits",
       "size": "8pk",
       "price": 28.99,
-      "logo": null
+      "logo": "/images/brands/sun-cruiser.svg"
     },
     {
       "id": "suntory-suntory-grapefruit-vodka-4pk",
@@ -8177,7 +8177,7 @@
       "category": "Spirits",
       "size": "",
       "price": 27.99,
-      "logo": null
+      "logo": "/images/brands/tequila-rose.png"
     },
     {
       "id": "teremana-teremana-anejo",
@@ -8393,7 +8393,7 @@
       "category": "Spirits",
       "size": "",
       "price": 149.99,
-      "logo": null
+      "logo": "/images/brands/w-l-weller.svg"
     },
     {
       "id": "wheatley-wheatley-vodka-50ml",
@@ -8816,7 +8816,7 @@
       "category": "Wine",
       "size": "750ml",
       "price": 23.99,
-      "logo": null
+      "logo": "/images/brands/clay-shannon.png"
     },
     {
       "id": "cook-s-california-cook-s-california-champagne",
@@ -8960,7 +8960,7 @@
       "category": "Wine",
       "size": "",
       "price": 17.99,
-      "logo": null
+      "logo": "/images/brands/ferrari-carano.svg"
     },
     {
       "id": "good-day-good-day-honeydew-melon",
@@ -9077,7 +9077,7 @@
       "category": "Wine",
       "size": "",
       "price": 7.77,
-      "logo": null
+      "logo": "/images/brands/harken.png"
     },
     {
       "id": "hostess-cupcake-hostess-cupcake",
@@ -9095,7 +9095,7 @@
       "category": "Wine",
       "size": "",
       "price": 22.41,
-      "logo": null
+      "logo": "/images/brands/j-lohr.png"
     },
     {
       "id": "jinro-jinro-peach",
@@ -9122,7 +9122,7 @@
       "category": "Wine",
       "size": "",
       "price": 17.99,
-      "logo": null
+      "logo": "/images/brands/joel-gott.svg"
     },
     {
       "id": "joel-gott-joel-gott-cabernet-sauvignon",
@@ -9131,7 +9131,7 @@
       "category": "Wine",
       "size": "",
       "price": 20.99,
-      "logo": null
+      "logo": "/images/brands/joel-gott.svg"
     },
     {
       "id": "joel-gott-joel-gott-rose",
@@ -9140,7 +9140,7 @@
       "category": "Wine",
       "size": "",
       "price": 17.99,
-      "logo": null
+      "logo": "/images/brands/joel-gott.svg"
     },
     {
       "id": "josh-josh-cabernet-sauvignon-750ml",
@@ -9275,7 +9275,7 @@
       "category": "Wine",
       "size": "",
       "price": 20.99,
-      "logo": null
+      "logo": "/images/brands/mer-soleil.png"
     },
     {
       "id": "mezzacorona-mezzacorona",
@@ -9338,7 +9338,7 @@
       "category": "Wine",
       "size": "",
       "price": 35.99,
-      "logo": null
+      "logo": "/images/brands/postmark.png"
     },
     {
       "id": "rancho-la-gloria-rancho-la-gloria-mango-750ml",
@@ -9347,7 +9347,7 @@
       "category": "Wine",
       "size": "750ml",
       "price": 8.0,
-      "logo": null
+      "logo": "/images/brands/rancho-la-gloria.png"
     },
     {
       "id": "relax-cool-relax-cool-red-blend-750ml",
@@ -9446,7 +9446,7 @@
       "category": "Wine",
       "size": "750ml",
       "price": 32.99,
-      "logo": null
+      "logo": "/images/brands/simi.png"
     },
     {
       "id": "stella-stella-rossa-stellabration-assortment-5pk",
@@ -9572,7 +9572,7 @@
       "category": "Wine",
       "size": "",
       "price": 16.99,
-      "logo": null
+      "logo": "/images/brands/the-velvet-devil.png"
     },
     {
       "id": "troublemaker-troublemaker-sauvignon-blanc-750ml",
