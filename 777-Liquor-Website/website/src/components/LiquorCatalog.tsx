@@ -162,7 +162,13 @@ export function LiquorCatalog({
               aria-label={`View details for ${item.name}`}
               className="flex min-w-0 flex-1 cursor-pointer items-start gap-4 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111B2B]"
             >
-              <BrandLogo brand={item.brand} size={56} showFallbackBadge className="shrink-0" />
+              <BrandLogo
+                brand={item.brand}
+                logoSrc={item.logo}
+                size={56}
+                showFallbackBadge
+                className="shrink-0"
+              />
               <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
                 <div>
                   <p className="text-xs font-medium text-slate-400">

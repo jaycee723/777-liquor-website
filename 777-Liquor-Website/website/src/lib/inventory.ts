@@ -9,6 +9,7 @@ export type InventoryItem = {
   category: string;
   size: string;
   price: number;
+  logo?: string | null;
   upc?: string;
   sizeSource?: SizeSource;
   description?: string;

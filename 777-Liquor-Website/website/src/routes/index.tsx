@@ -44,6 +44,7 @@ const trends = [
 type FeaturedBrand = {
   name: string;
   category: string;
+  logo?: string | null;
 };
 
 const INITIAL_INVENTORY_ITEMS: InventoryItem[] = (catalogData.items as InventoryItem[]).map(
@@ -54,6 +55,7 @@ const INITIAL_INVENTORY_ITEMS: InventoryItem[] = (catalogData.items as Inventory
     category: normalizeCategory(item.category),
     size: item.size,
     price: item.price,
+    ...(item.logo ? { logo: item.logo } : {}),
   }),
 );
 
@@ -67,6 +69,7 @@ function buildInventoryBrands(items: InventoryItem[]): FeaturedBrand[] {
       seen.set(key, {
         name,
         category: normalizeCategory(item.category),
+        logo: item.logo ?? null,
       });
     }
   }
@@ -171,9 +174,6 @@ function StorefrontHome() {
             <div className="actions">
               <Link to="/cooler-door" className="button">
                 Open Cooler Door <span aria-hidden="true">→</span>
-              </Link>
-              <Link to="/brands" className="button secondary">
-                Brand logos folder
               </Link>
               <a className="text-link" href="#kegs">
                 Ask about a keg →
@@ -309,14 +309,14 @@ function StorefrontHome() {
             </div>
             <div className="flex flex-col items-start gap-4">
               <p className="section-head-copy">
-                Brand logos below load directly from our local alcohol brand logos folder. Browse
-                featured names here or open the full directory.
+                Browse featured stocked brands below or open the Cooler Door to filter by category
+                and see current pricing.
               </p>
               <Link
-                to="/brands"
+                to="/cooler-door"
                 className="inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 underline decoration-cyan-400/50 underline-offset-4 transition hover:text-cyan-200"
               >
-                Browse all linked alcohol brand logos →
+                Browse all stocked brands in the Cooler Door →
               </Link>
             </div>
           </div>
@@ -346,7 +346,7 @@ function StorefrontHome() {
                   </span>
                 </div>
                 <div className="brand-logo-wrap">
-                  <BrandLogo brand={brand.name} size={76} showFallbackBadge />
+                  <BrandLogo brand={brand.name} logoSrc={brand.logo} size={76} showFallbackBadge />
                   <h3 className="brand-wordmark">{brand.name}</h3>
                 </div>
                 <p>Ask us about current availability or view matching items in the Cooler Door.</p>
@@ -388,8 +388,7 @@ function StorefrontHome() {
         </section>
 
         <div className="store-note">
-          Honolulu, Hawaii · Live Cooler Door Excel Inventory · Brand Logos Directory · Keg
-          Inquiries Welcome
+          Honolulu, Hawaii · Live Cooler Door Excel Inventory · Keg Inquiries Welcome
         </div>
 
         <section id="kegs" className="section keg-section">

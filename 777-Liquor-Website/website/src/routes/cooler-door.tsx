@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { Download, RotateCcw, Search, SlidersHorizontal, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { InventorySheetModal } from "../components/InventorySheetModal";
@@ -26,6 +26,7 @@ const CATALOG_ITEMS: InventoryItem[] = (catalogData.items as InventoryItem[]).ma
   category: normalizeCategory(item.category),
   size: item.size,
   price: item.price,
+  ...(item.logo ? { logo: item.logo } : {}),
   ...(item.description ? { description: item.description } : {}),
   ...(item.abv ? { abv: item.abv } : {}),
   ...(item.origin ? { origin: item.origin } : {}),
@@ -358,12 +359,6 @@ function CoolerDoorPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <Link
-              to="/brands"
-              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-700 bg-[#111B2B] px-4 text-sm font-semibold text-slate-200 whitespace-nowrap transition hover:border-cyan-400 hover:text-cyan-300"
-            >
-              Browse brand logos
-            </Link>
             <a
               href={INVENTORY_FILE_URL}
               download="cooler-door-inventory.xlsx"

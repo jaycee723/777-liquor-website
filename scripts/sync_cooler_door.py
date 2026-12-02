@@ -454,10 +454,13 @@ def _parse_ts_record(text: str, record_name: str) -> dict[str, str]:
     match = re.search(record_name + r"[^=]*=\s*\{(.*?)\n\};", text, flags=re.S)
     if not match:
         return {}
-    pairs = re.findall(r'"([^"]+)":\s*(?:`[^`]*?/([^/`]+)`|"([^"]+)")', match.group(1))
+    pairs = re.findall(
+        r'(?:"([^"]+)"|([a-zA-Z0-9_-]+)):\s*(?:`[^`]*?/([^/`]+)`|"([^"]+)")',
+        match.group(1),
+    )
     out = {}
-    for key, file_from_template, plain in pairs:
-        out[key] = file_from_template or plain
+    for quoted_key, bare_key, file_from_template, plain in pairs:
+        out[quoted_key or bare_key] = file_from_template or plain
     return out
 
 
@@ -511,6 +514,71 @@ def resolve_logo(brand: str, aliases, overrides, by_slug, by_brand) -> str | Non
 # Spreadsheet reading (xlsx via openpyxl, or csv — e.g. a Clover export)
 # --------------------------------------------------------------------------
 
+def _read_xlsx_stdlib(path: Path) -> list[dict]:
+    """Pure-stdlib .xlsx reader fallback when openpyxl is not installed."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    ns = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(path) as zf:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root.findall("main:si", ns):
+                shared.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
+
+        sheet_files = sorted(
+            n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)
+        )
+        for sf in sheet_files:
+            sroot = ET.fromstring(zf.read(sf))
+            rows_raw: list[list] = []
+            for row_el in sroot.findall(".//main:sheetData/main:row", ns):
+                vals: dict[int, object] = {}
+                max_col = -1
+                for cell in row_el.findall("main:c", ns):
+                    ref = cell.attrib.get("r", "")
+                    col_letters = re.match(r"([A-Z]+)", ref)
+                    if col_letters:
+                        col_idx = 0
+                        for ch in col_letters.group(1):
+                            col_idx = col_idx * 26 + (ord(ch) - ord("A") + 1)
+                        col_idx -= 1
+                    else:
+                        col_idx = max_col + 1
+                    max_col = max(max_col, col_idx)
+                    ctype = cell.attrib.get("t", "")
+                    if ctype == "s":
+                        v_el = cell.find("main:v", ns)
+                        val = shared[int(v_el.text)] if (v_el is not None and v_el.text) else ""
+                    elif ctype == "inlineStr":
+                        val = "".join(t.text or "" for t in cell.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
+                    else:
+                        v_el = cell.find("main:v", ns)
+                        if v_el is None or v_el.text is None:
+                            val = None
+                        else:
+                            txt = v_el.text
+                            try:
+                                val = float(txt) if "." in txt else int(txt)
+                            except ValueError:
+                                val = txt
+                    vals[col_idx] = val
+                if max_col >= 0:
+                    rows_raw.append([vals.get(i) for i in range(max_col + 1)])
+            if not rows_raw:
+                continue
+            headers = [str(h).strip() if h is not None else "" for h in rows_raw[0]]
+            out = []
+            for raw in rows_raw[1:]:
+                if not raw or all(v is None or str(v).strip() == "" for v in raw):
+                    continue
+                out.append({headers[i]: raw[i] for i in range(min(len(headers), len(raw)))})
+            if out:
+                return out
+    return []
+
+
 def read_rows(path: Path) -> list[dict]:
     if path.suffix.lower() == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as fh:
@@ -518,7 +586,7 @@ def read_rows(path: Path) -> list[dict]:
     try:
         import openpyxl
     except ImportError:
-        sys.exit("openpyxl is required to read .xlsx files (pip install openpyxl).")
+        return _read_xlsx_stdlib(path)
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     for ws in wb.worksheets:
         rows = list(ws.iter_rows(values_only=True))

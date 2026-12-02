@@ -175,7 +175,13 @@ export function ProductDetailModal({
 
         {/* Top Identity Header */}
         <div className="flex items-start gap-4 pr-12">
-          <BrandLogo brand={active.brand} size={72} showFallbackBadge className="shrink-0" />
+          <BrandLogo
+            brand={active.brand}
+            logoSrc={active.logo}
+            size={72}
+            showFallbackBadge
+            className="shrink-0"
+          />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-slate-400">
               {active.category} · {active.brand}

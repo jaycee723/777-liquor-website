@@ -83,12 +83,6 @@ export function InventoryManagementView() {
             >
               Open Cooler Door &amp; Sheet Updater →
             </Link>
-            <Link
-              to="/brands"
-              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-700 bg-[#111B2B] px-5 text-sm font-semibold text-slate-200 transition hover:border-cyan-400 hover:text-cyan-300"
-            >
-              View In-Stock Brands
-            </Link>
           </div>
         </section>
 

@@ -3,6 +3,7 @@ import { PLACEHOLDER_LOGO, getBrandLogoSources } from "../lib/brand-logos";
 
 type BrandLogoProps = {
   brand: string;
+  logoSrc?: string | null;
   size?: number;
   className?: string;
   showFallbackBadge?: boolean;
@@ -25,25 +26,28 @@ function brandInitials(brand: string): string {
  */
 export function BrandLogo({
   brand,
+  logoSrc,
   size = 64,
   className,
   showFallbackBadge = false,
 }: BrandLogoProps) {
-  const [sources, setSources] = useState<string[]>([PLACEHOLDER_LOGO]);
+  const initialSources = logoSrc ? [logoSrc, PLACEHOLDER_LOGO] : [PLACEHOLDER_LOGO];
+  const [sources, setSources] = useState<string[]>(initialSources);
   const [i, setI] = useState(0);
 
   useEffect(() => {
     let live = true;
     getBrandLogoSources(brand).then((s) => {
       if (live) {
-        setSources(s);
+        const merged = logoSrc ? [logoSrc, ...s.filter((url) => url !== logoSrc)] : s;
+        setSources(merged);
         setI(0);
       }
     });
     return () => {
       live = false;
     };
-  }, [brand]);
+  }, [brand, logoSrc]);
 
   const next = () => setI((n) => Math.min(n + 1, sources.length - 1));
   const source = sources[i] || PLACEHOLDER_LOGO;

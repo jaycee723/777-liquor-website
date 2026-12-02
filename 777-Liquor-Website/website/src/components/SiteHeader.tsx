@@ -8,7 +8,6 @@ export function SiteHeader({ onOpenKegModal }: SiteHeaderProps) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isHome = pathname === "/";
   const isCoolerDoor = pathname.startsWith("/cooler-door");
-  const isBrands = pathname.startsWith("/brands");
 
   const linkClass = (active: boolean) =>
     `inline-flex min-h-11 items-center whitespace-nowrap shrink-0 px-2.5 text-sm font-medium transition-colors ${
@@ -44,9 +43,6 @@ export function SiteHeader({ onOpenKegModal }: SiteHeaderProps) {
           <a href={isHome ? "#trending" : "/#trending"} className={linkClass(false)}>
             Selection
           </a>
-          <Link to="/brands" className={linkClass(isBrands)}>
-            Brands
-          </Link>
           <Link to="/cooler-door" className={linkClass(isCoolerDoor)}>
             Cooler Door
           </Link>
@@ -87,9 +83,6 @@ export function SiteHeader({ onOpenKegModal }: SiteHeaderProps) {
         <a href={isHome ? "#trending" : "/#trending"} className={linkClass(false)}>
           Selection
         </a>
-        <Link to="/brands" className={linkClass(isBrands)}>
-          Brands
-        </Link>
         <Link to="/cooler-door" className={linkClass(isCoolerDoor)}>
           Cooler Door
         </Link>

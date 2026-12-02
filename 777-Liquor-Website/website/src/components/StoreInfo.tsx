@@ -58,15 +58,6 @@ export function StoreInfo() {
         >
           Cooler Door — browse products &amp; prices
         </Link>
-        <span className="text-slate-600" aria-hidden="true">
-          ·
-        </span>
-        <Link
-          to="/brands"
-          className="font-medium text-cyan-300 underline decoration-cyan-400/50 underline-offset-4 transition hover:text-cyan-200"
-        >
-          Alcohol brand logos folder
-        </Link>
       </div>
     </address>
   );

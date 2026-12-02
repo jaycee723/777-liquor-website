@@ -58,6 +58,22 @@ const BRAND_SLUG_ALIASES: Record<string, string> = {
   "sapporo-premium": "sapporo",
   "blue-moon-belgian-white": "blue-moon",
   "cutwater-spirits": "cutwater",
+  "99-brand": "99-bananas",
+  "hard-mtn-dew": "mountain-dew-hard",
+  "10-barrel-brewing": "10-barrel",
+  juneshine: "june-shine",
+  "ole-cocktails": "ole-tequila",
+  "w-l-weller": "weller",
+  "wl-weller": "weller",
+  iichiko: "ichiko",
+  soju: "jinro",
+  "la-marca": "lamarca",
+  "mikes-hard-lemonade": "mikes-hard-lemonade",
+  "mikes-harder": "mikes-hard-lemonade",
+  "the-beast-unleashed": "the-beast",
+  "monster-beast-hard": "the-beast",
+  "voodoo-ranger-ipa": "voodoo-ranger",
+  "new-belgium-voodoo-ranger": "voodoo-ranger",
 };
 
 function toRawBrandSlug(name: string): string {

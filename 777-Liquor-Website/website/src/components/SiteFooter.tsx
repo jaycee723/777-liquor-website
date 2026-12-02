@@ -18,9 +18,6 @@ export function SiteFooter() {
           <Link to="/cooler-door" className="transition hover:text-cyan-300">
             Cooler Door
           </Link>
-          <Link to="/brands" className="transition hover:text-cyan-300">
-            Brand Logos
-          </Link>
           <Link to="/inventory-management" className="transition hover:text-cyan-300">
             Inventory Management
           </Link>
