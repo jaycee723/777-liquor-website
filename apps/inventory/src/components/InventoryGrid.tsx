@@ -18,6 +18,8 @@ import {
   UploadCloud,
   AlertTriangle,
   ExternalLink,
+  Download,
+  Upload,
 } from 'lucide-react';
 import {
   AlcoholFilter,
@@ -35,11 +37,14 @@ import {
   TriFilter,
 } from '../types/inventory';
 import { inventoryApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { loadLastCloverPopulateMeta } from '../services/cloverService';
 import { calculateMarginPercent, isAlcoholItem } from '../utils/inventoryRules';
 import { findItemByBarcode } from '../utils/barcodeScanner';
+import { buildCoolerDoorXlsxBuffer } from '../utils/phase4Engines';
 import { BrandThumbnail } from './BrandThumbnail';
 import { InlineNumericCell } from './InlineEditCell';
+import { InventorySpreadsheetModal } from './InventorySpreadsheetModal';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
 import { ShelfLabelModal } from './ShelfLabelModal';
 
@@ -98,6 +103,7 @@ export function InventoryGrid({
   onNavigateCoolerDoor,
   onNavigateCloverSync,
 }: InventoryGridProps) {
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [alcoholFilter, setAlcoholFilter] = useState<AlcoholFilter>('all');
@@ -150,6 +156,8 @@ export function InventoryGrid({
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [labelModalItems, setLabelModalItems] = useState<CanonicalItem[]>([]);
   const [loadingLabelItems, setLoadingLabelItems] = useState(false);
+  const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
+  const [downloadingSheet, setDownloadingSheet] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -390,6 +398,38 @@ export function InventoryGrid({
       onToast('error', err instanceof Error ? err.message : 'Unable to push to Cooler Door page.');
     } finally {
       setPushingCooler(false);
+    }
+  };
+
+  const handleDownloadCoolerSheet = async () => {
+    if (!user) return;
+    setDownloadingSheet(true);
+    try {
+      const allItems = await inventoryApi.getAllItemsForMatching();
+      const { buffer, filename, rowCount } = buildCoolerDoorXlsxBuffer(allItems);
+      if (rowCount === 0) {
+        onToast('error', 'No priced alcohol items available to export.');
+        return;
+      }
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onToast('success', `Downloaded ${filename} (${rowCount} alcohol items).`);
+    } catch (err) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to generate cooler-door-inventory.xlsx.'
+      );
+    } finally {
+      setDownloadingSheet(false);
     }
   };
 
@@ -678,6 +718,29 @@ export function InventoryGrid({
                 minute: '2-digit',
               })}
             </span>
+          )}
+          {user && (
+            <>
+              <button
+                type="button"
+                disabled={downloadingSheet}
+                onClick={() => void handleDownloadCoolerSheet()}
+                data-testid="inventory-download-sheet-btn"
+                className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                <span>{downloadingSheet ? 'Exporting…' : 'Download Sheet (.xlsx)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpreadsheetModalOpen(true)}
+                data-testid="inventory-update-sheet-btn"
+                className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Update Sheet (.xlsx)</span>
+              </button>
+            </>
           )}
           {onNavigateCloverSync && (
             <button
@@ -1482,6 +1545,18 @@ export function InventoryGrid({
         items={labelModalItems}
         onRemoveItem={handleRemoveLabelItem}
         onClose={() => setLabelModalOpen(false)}
+        onToast={onToast}
+      />
+
+      {/* Authenticated Inventory Spreadsheet Update & Download Modal */}
+      <InventorySpreadsheetModal
+        open={spreadsheetModalOpen}
+        onClose={() => setSpreadsheetModalOpen(false)}
+        onApplied={async () => {
+          await Promise.all([fetchInventory(), loadCoolerMeta()]);
+        }}
+        onDownloadSheet={handleDownloadCoolerSheet}
+        downloadingSheet={downloadingSheet}
         onToast={onToast}
       />
     </div>

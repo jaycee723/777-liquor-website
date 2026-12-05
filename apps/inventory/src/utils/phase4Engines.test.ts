@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
 import { AnalyticsSummaryResponse, CanonicalItem, ProductSuggestion } from '../types/inventory';
 import {
   buildCategoryMarginBreakdown,
   buildCoolerDoorCatalogPayload,
+  buildCoolerDoorSpreadsheetRows,
+  buildCoolerDoorXlsxBuffer,
   buildDraftItemFromSuggestion,
   buildFullInventoryCsvExport,
   buildToastRetailCsvExport,
+  COOLER_DOOR_XLSX_FILENAME,
   deriveToastCategory,
   TOAST_RETAIL_COLUMNS,
 } from './phase4Engines';
@@ -200,3 +204,31 @@ test('buildDraftItemFromSuggestion normalizes Title Case (11oz / 1 L), enforces 
   assert.ok(draft.flags.includes('REVIEW'));
   assert.ok(draft.flags.includes('HI5_CONFIRM'));
 });
+
+test('buildCoolerDoorSpreadsheetRows and buildCoolerDoorXlsxBuffer export alcohol-only cooler-door-inventory.xlsx', () => {
+  const rows = buildCoolerDoorSpreadsheetRows(sampleItems);
+  assert.equal(rows.length, 3);
+  assert.equal(rows.some((r) => r['Product Name'].includes('Hawaiian Sun')), false);
+  assert.deepEqual(rows[0], {
+    'Product Name': 'Kona Big Wave Golden Ale 12oz 6pk',
+    Brand: 'Kona Brewing',
+    Category: 'Beer',
+    Size: '12oz 6pk',
+    Price: 13.49,
+    UPC: '079603011001',
+  });
+
+  const { buffer, filename, rowCount } = buildCoolerDoorXlsxBuffer(sampleItems);
+  assert.equal(filename, COOLER_DOOR_XLSX_FILENAME);
+  assert.equal(filename, 'cooler-door-inventory.xlsx');
+  assert.equal(rowCount, 3);
+
+  const wb = XLSX.read(buffer, { type: 'array' });
+  assert.ok(wb.SheetNames.includes('Cooler Door'));
+  const parsed = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Cooler Door']);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0]['Product Name'], 'Kona Big Wave Golden Ale 12oz 6pk');
+  assert.equal(parsed[0].Price, 13.49);
+  assert.equal(parsed[2].Category, 'Spirits');
+});
+

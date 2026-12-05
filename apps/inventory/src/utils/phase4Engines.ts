@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import {
   AnalyticsSummaryResponse,
   CanonicalItem,
@@ -10,6 +11,7 @@ import {
 import {
   calculateMarginPercent,
   determineHi5Eligibility,
+  isAlcoholItem,
   normalizeItemName,
   recomputeItemFlags,
 } from './inventoryRules';
@@ -241,6 +243,79 @@ function deriveCoolerDoorSize(item: CanonicalItem): string {
     parts.push(`${item.sell_pack_qty}pk`);
   }
   return parts.join(' ') || item.unit_size || 'Single';
+}
+
+export const COOLER_DOOR_XLSX_FILENAME = 'cooler-door-inventory.xlsx';
+
+export interface CoolerDoorSpreadsheetRow {
+  'Product Name': string;
+  Brand: string;
+  Category: string;
+  Size: string;
+  Price: number;
+  UPC: string;
+}
+
+/**
+ * Builds normalized, sorted, alcohol-only rows formatted for cooler-door-inventory.xlsx
+ * (matching 777liquor.com's Cooler Door spreadsheet schema).
+ */
+export function buildCoolerDoorSpreadsheetRows(
+  items: CanonicalItem[]
+): CoolerDoorSpreadsheetRow[] {
+  return items
+    .filter(
+      (item) =>
+        ALCOHOL_CATEGORIES.has(item.category as CoolerDoorCatalogItem['category']) &&
+        isAlcoholItem(item) &&
+        Number.isFinite(item.price) &&
+        item.price > 0 &&
+        (item.normalized_name || item.name).trim().length > 0
+    )
+    .sort((a, b) => {
+      const catCmp = a.category.localeCompare(b.category);
+      if (catCmp !== 0) return catCmp;
+      return (a.normalized_name || a.name).localeCompare(b.normalized_name || b.name);
+    })
+    .map((item) => ({
+      'Product Name': (item.normalized_name || item.name).trim(),
+      Brand: (item.brand || '').trim(),
+      Category: item.category,
+      Size: deriveCoolerDoorSize(item),
+      Price: Number(item.price.toFixed(2)),
+      UPC: (item.upc || '').trim(),
+    }));
+}
+
+/**
+ * Generates an Excel (.xlsx) ArrayBuffer for cooler-door-inventory.xlsx containing
+ * verified alcohol items (Beer, RTD, Spirits, Wine) with normalized names, sizes, prices, and UPCs.
+ */
+export function buildCoolerDoorXlsxBuffer(items: CanonicalItem[]): {
+  buffer: ArrayBuffer;
+  filename: string;
+  rowCount: number;
+} {
+  const rows = buildCoolerDoorSpreadsheetRows(items);
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: ['Product Name', 'Brand', 'Category', 'Size', 'Price', 'UPC'],
+  });
+  worksheet['!cols'] = [
+    { wch: 42 },
+    { wch: 22 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 16 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Cooler Door');
+  const out = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return {
+    buffer: out,
+    filename: COOLER_DOOR_XLSX_FILENAME,
+    rowCount: rows.length,
+  };
 }
 
 /**
