@@ -81,7 +81,7 @@ export function InventoryManagementView() {
               to="/cooler-door"
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-5 text-sm font-bold text-[#06131D] transition hover:bg-cyan-300"
             >
-              Open Cooler Door &amp; Sheet Updater →
+              Open Cooler Door Catalog →
             </Link>
           </div>
         </section>

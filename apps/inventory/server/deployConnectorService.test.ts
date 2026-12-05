@@ -10,6 +10,7 @@ import {
   sanitizeCloudflareWorkerName,
   sanitizeCommitMessage,
   sanitizeGitBranch,
+  sanitizePublicCoolerDoorPageSource,
 } from './deployConnectorService.ts';
 
 test('parseGitHubRepoSlug normalizes owner/repo, HTTPS URLs, and SSH URLs while blocking invalid hosts or traversal', () => {
@@ -198,3 +199,38 @@ test('fetchGitHubOverview and fetchCloudflareOverview map live REST responses ac
   assert.equal(cf.customDomains[0].hostname, 'inventory.777liquor.com');
   assert.equal(cf.recentDeployments[0].id, 'dep12345');
 });
+
+test('sanitizePublicCoolerDoorPageSource removes public spreadsheet update/download buttons and modal idempotently', () => {
+  const sample = [
+    'import { Download, RotateCcw, Search, SlidersHorizontal, Upload } from "lucide-react";',
+    'import { InventorySheetModal } from "../components/InventorySheetModal";',
+    'import { INVENTORY_FILE_URL, normalizeCategory, type InventoryItem } from "../lib/inventory";',
+    '  const [baseItems, setBaseItems] = useState<InventoryItem[]>([]);',
+    '  const [previewState, setPreviewState] = useState<{ items: InventoryItem[]; fileName: string } | null>(null);',
+    '  const [showSheetModal, setShowSheetModal] = useState(false);',
+    '',
+    '  const items = previewState ? previewState.items : baseItems;',
+    '  const sheetOpenerRef = useRef<HTMLElement | null>(null);',
+    '          <div className="flex flex-wrap items-center gap-3">',
+    '            <a href={INVENTORY_FILE_URL} download="cooler-door-inventory.xlsx">Excel sheet (.xlsx)</a>',
+    '            <button type="button" onClick={() => setShowSheetModal(true)}>Update Sheet (.xlsx)</button>',
+    '          </div>',
+    '        {/* Active Updated-File Preview Banner */}',
+    '        {previewState && (',
+    '          <div>Preview</div>',
+    '        )}',
+    '      <InventorySheetModal open={showSheetModal} openerRef={sheetOpenerRef} />',
+  ].join('\n');
+
+  const cleaned = sanitizePublicCoolerDoorPageSource(sample);
+  assert.equal(cleaned.includes('InventorySheetModal'), false);
+  assert.equal(cleaned.includes('INVENTORY_FILE_URL'), false);
+  assert.equal(cleaned.includes('Update Sheet'), false);
+  assert.equal(cleaned.includes('Excel sheet'), false);
+  assert.equal(cleaned.includes('previewState'), false);
+  assert.equal(cleaned.includes('showSheetModal'), false);
+  assert.equal(cleaned.includes('sheetOpenerRef'), false);
+  assert.ok(cleaned.includes('const items = baseItems;'));
+  assert.equal(sanitizePublicCoolerDoorPageSource(cleaned), cleaned);
+});
+

@@ -596,6 +596,82 @@ function syncMonorepoWorkflowTestSuite(cloneDir: string): void {
 }
 
 /**
+ * Strips public spreadsheet download/update buttons and modal state from the public
+ * Cooler Door route so spreadsheet management lives exclusively inside the login-gated
+ * Inventory application. Idempotent when already clean.
+ */
+export function sanitizePublicCoolerDoorPageSource(source: string): string {
+  let next = source;
+  next = next.replace(
+    'import { Download, RotateCcw, Search, SlidersHorizontal, Upload } from "lucide-react";',
+    'import { RotateCcw, Search, SlidersHorizontal } from "lucide-react";'
+  );
+  next = next.replace(
+    /import\s*\{\s*InventorySheetModal\s*\}\s*from\s*"\.\.\/components\/InventorySheetModal";\r?\n/,
+    ''
+  );
+  next = next.replace(
+    'import { INVENTORY_FILE_URL, normalizeCategory, type InventoryItem } from "../lib/inventory";',
+    'import { normalizeCategory, type InventoryItem } from "../lib/inventory";'
+  );
+  next = next.replace(
+    /\r?\n\s*const \[previewState, setPreviewState\] = useState<\{[\s\S]*?\}(?:\s*\|\s*null)?>\(null\);\r?\n\s*const \[showSheetModal, setShowSheetModal\] = useState\(false\);\r?\n\r?\n\s*const items = previewState \? previewState\.items : baseItems;/,
+    '\n  const items = baseItems;'
+  );
+  next = next.replace(/\r?\n\s*const sheetOpenerRef = useRef<HTMLElement \| null>\(null\);/, '');
+  next = next.replace(
+    /\r?\n\s*<div className="flex flex-wrap items-center gap-3">\s*<a\s+href=\{INVENTORY_FILE_URL\}[\s\S]*?Update Sheet \(\.xlsx\)\s*<\/button>\s*<\/div>/,
+    ''
+  );
+  next = next.replace(
+    /\r?\n\s*\{\/\* Active Updated-File Preview Banner \*\/\}\s*\{previewState && \([\s\S]*?\r?\n\s*\)\}/,
+    ''
+  );
+  next = next.replace(
+    /\r?\n\s*<InventorySheetModal[\s\S]*?openerRef=\{sheetOpenerRef\}\s*\/>/,
+    ''
+  );
+  return next;
+}
+
+function syncPublicCoolerDoorPage(cloneDir: string): void {
+  const coolerPath = path.join(
+    cloneDir,
+    '777-Liquor-Website',
+    'website',
+    'src',
+    'routes',
+    'cooler-door.tsx'
+  );
+  if (fs.existsSync(coolerPath)) {
+    const current = fs.readFileSync(coolerPath, 'utf8');
+    const updated = sanitizePublicCoolerDoorPageSource(current);
+    if (updated !== current) {
+      fs.writeFileSync(coolerPath, updated, 'utf8');
+    }
+  }
+
+  const invViewPath = path.join(
+    cloneDir,
+    '777-Liquor-Website',
+    'website',
+    'src',
+    'components',
+    'InventoryManagementView.tsx'
+  );
+  if (fs.existsSync(invViewPath)) {
+    const current = fs.readFileSync(invViewPath, 'utf8');
+    const updated = current.replace(
+      'Open Cooler Door &amp; Sheet Updater →',
+      'Open Cooler Door Catalog →'
+    );
+    if (updated !== current) {
+      fs.writeFileSync(invViewPath, updated, 'utf8');
+    }
+  }
+}
+
+/**
  * Safely shallow-clones the configured GitHub repo into an ephemeral temp directory,
  * detects monorepo layout (apps/inventory/) vs standalone root, syncs workspace files
  * cleanly without overwriting unrelated folders (such as 777-Liquor-Website/), commits,
@@ -680,6 +756,7 @@ export async function syncAndPushWorkspaceToGitHub(
 
     if (isMonorepoInventory) {
       syncMonorepoWorkflowTestSuite(cloneDir);
+      syncPublicCoolerDoorPage(cloneDir);
     }
 
     await runGitCommand(['config', 'user.name', '777 Inventory Bot'], cloneDir, scrubList);
